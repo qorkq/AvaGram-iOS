@@ -697,15 +697,15 @@ struct DeviceTests {
     }
 
     static func timeline() throws {
-        var visible = AvaTimeline.VisiblePage()
-        precondition(!visible.update([1, 2, 3], sameLocation: false))
-        precondition(!visible.update([1, 2, 3, 4], sameLocation: true))
-        precondition(visible.update([1, 4, 5, 6], sameLocation: true))
-        precondition(!visible.update([1, 4, 5, 6], sameLocation: true))
-        precondition(!visible.update([7, 8], sameLocation: false))
-        precondition(visible.update([], sameLocation: true))
-        precondition(!visible.update(nil, sameLocation: true))
-        precondition(!visible.update([4], sameLocation: true))
+        var timelinePage = AvaTimeline.VisiblePage()
+        precondition(!timelinePage.update([1, 2, 3], sameLocation: false))
+        precondition(!timelinePage.update([1, 2, 3, 4], sameLocation: true))
+        precondition(timelinePage.update([1, 4, 5, 6], sameLocation: true))
+        precondition(!timelinePage.update([1, 4, 5, 6], sameLocation: true))
+        precondition(!timelinePage.update([7, 8], sameLocation: false))
+        precondition(timelinePage.update([], sameLocation: true))
+        precondition(!timelinePage.update(nil, sameLocation: true))
+        precondition(!timelinePage.update([4], sameLocation: true))
         let now = Date()
         func entry(_ id: Int32, _ time: Int32, peer: Int64 = 10, space: Int32 = 0, removed: Bool = true, once: Bool = false) -> AvaRecord {
             let item = AvaAttachment(resource: "clip", name: "voice.ogg", kind: "Голосовое", bytes: 42, duration: 74)
