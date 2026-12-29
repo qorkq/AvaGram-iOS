@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual build on an arm64 Mac with Xcode 27.1. Uses an isolated checkout,
+# Manual build using Xcode 27.1 or the explicit GitHub Intel fallback. Uses an isolated checkout,
 # so the original project and any installed simulators stay untouched.
 set -euo pipefail
 umask 077
@@ -18,9 +18,15 @@ if [[ "$mode" == chat || "$mode" == td ]]; then
   export API_ID=1 API_HASH=00000000000000000000000000000000
 fi
 python3 AvaGram/Tools/configure.py
-test "$(uname -m)" = arm64 || { echo "This build requires Apple silicon." >&2; exit 2; }
-if ! version=$(xcodebuild -version 2>/dev/null) || ! grep -Eq '^Xcode 27\.1([. ]|$)' <<<"$version"; then
-  echo "Select Xcode 27.1 on the build Mac. Installing an existing IPA does not require Xcode." >&2
+if [[ "${AVAGRAM_INTEL_FALLBACK:-}" == 1 ]]; then
+  [[ "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 && "$mode" != td ]] || exit 2
+  required='26\.6'
+else
+  test "$(uname -m)" = arm64 || { echo "This build requires Apple silicon." >&2; exit 2; }
+  required='27\.1'
+fi
+if ! version=$(xcodebuild -version 2>/dev/null) || ! grep -Eq "^Xcode $required([. ]|$)" <<<"$version"; then
+  echo "Check the selected Xcode version on the build Mac. Installing an existing IPA does not require Xcode." >&2
   exit 2
 fi
 if [[ "$mode" == chat ]]; then

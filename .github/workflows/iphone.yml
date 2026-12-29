@@ -2,6 +2,12 @@ name: iOS client
 on:
   workflow_dispatch:
     inputs:
+      machine:
+        description: Standard macOS host
+        type: choice
+        options: [xcode-27, macos-26-intel]
+        default: xcode-27
+        required: true
       target:
         description: Device template or on-device UI code in an isolated simulator
         type: choice
@@ -16,11 +22,11 @@ permissions:
 jobs:
   build:
     if: github.event.repository.private == false && github.ref == 'refs/heads/main'
-    runs-on: xcode-27
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 345
     env:
       TARGET: ${{ inputs.target }}
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      AVG_MACHINE: ${{ inputs.machine }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -28,7 +34,17 @@ jobs:
       - name: Check Xcode and build host
         run: |
           set -eu
-          test "$(uname -m)" = arm64
+          case "$AVG_MACHINE" in
+            xcode-27)
+              test "$(uname -m)" = arm64
+              export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer ;;
+            macos-26-intel)
+              test "$(uname -m)" = x86_64
+              export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+              echo AVAGRAM_INTEL_FALLBACK=1 >> "$GITHUB_ENV" ;;
+            *) exit 2 ;;
+          esac
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           sudo xcode-select --switch "$DEVELOPER_DIR"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
@@ -41,7 +57,7 @@ jobs:
         run: |
           set -eu
           printf %s "$RECIPIENT" | base64 -D > "$RUNNER_TEMP/receipt.pem"
-          tool=/opt/homebrew/opt/openssl@3/bin/openssl
+          tool="$(brew --prefix openssl@3)/bin/openssl"
           test -x "$tool" || tool="$(command -v openssl)"
           "$tool" x509 -in "$RUNNER_TEMP/receipt.pem" -checkend 21600 -noout
           printf %s test | "$tool" cms -encrypt -binary -aes-256-gcm -outform DER -out "$RUNNER_TEMP/probe.cms" -recip "$RUNNER_TEMP/receipt.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
