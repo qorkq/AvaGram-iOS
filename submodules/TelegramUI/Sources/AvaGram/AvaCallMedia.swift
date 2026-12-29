@@ -54,6 +54,7 @@ final class AvaCallMedia: NSObject, LKRTCPeerConnectionDelegate {
         }
         connection = pc
         let mic = factory.audioTrack(with: factory.audioSource(with: nil), trackId: "ava-audio")
+        mic.isEnabled = false
         microphone = mic
         guard pc.add(mic, streamIds: ["ava-stream"]) != nil else { fail(); return }
         if video {

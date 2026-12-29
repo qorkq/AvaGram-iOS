@@ -18,7 +18,21 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     private var provider: CXProvider?
     private let controller = CXCallController()
     private var socket: URLSessionWebSocketTask?
-    private var device: AvaWire.Device?
+    // Contact menus can query the value on a data queue. Mutations stay on the main queue.
+    private let deviceLock = NSLock()
+    private var storedDevice: AvaWire.Device?
+    private var device: AvaWire.Device? {
+        get {
+            deviceLock.lock()
+            defer { deviceLock.unlock() }
+            return storedDevice
+        }
+        set {
+            deviceLock.lock()
+            storedDevice = newValue
+            deviceLock.unlock()
+        }
+    }
     private var pushToken: String?
     private var reconnect: DispatchWorkItem?
     private var retries = 0
@@ -43,6 +57,9 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         let caller: Bool
         let code: String
         let media = AvaCallMedia()
+        let ringback = AvaRingback()
+        var ending = false
+        var interrupted = false
         var id: String { uuid.uuidString.lowercased() }
         var phase: String
         var connectedAt: Date?
@@ -82,6 +99,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         started = true
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(wake), name: UIApplication.didBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(audioInterruption(_:)), name: AVAudioSession.interruptionNotification, object: nil)
         nc.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(wake), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         restore()
@@ -190,7 +208,25 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         return value
     }
 
+    @objc private func audioInterruption(_ notification: Notification) {
+        guard let call = live, let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        let options = AVAudioSession.InterruptionOptions(rawValue: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+        call.interrupted = type == .began || !options.contains(.shouldResume)
+        updateRingback()
+    }
+
+    private func updateRingback() {
+        guard let call = live else { return }
+        call.ringback.update(playing: AvaRingback.shouldPlay(
+            outgoing: call.caller, dialed: call.requested,
+            audioActive: (!call.usingSystem || systemAudio) && !call.interrupted,
+            connected: call.connectedAt != nil, ending: call.ending
+        ))
+    }
+
     private func refresh() {
+        updateRingback()
         NotificationCenter.default.post(name: Self.changed, object: self)
         screen?.update()
     }
@@ -444,7 +480,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         present(next)
         next.phase = "Проверяем доступ…"
         requestPermissions(next) { [weak self] in
-            guard let self, self.live === next else { return }
+            guard let self, self.live === next, !next.ending else { return }
             guard self.online else { self.finish("Нет связи с AvaCall", tellPeer: false, reason: .failed); return }
             let start = CXStartCallAction(call: next.uuid, handle: CXHandle(type: .generic, value: peer.id))
             start.isVideo = video
@@ -493,7 +529,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     private func dial(_ call: Call) {
-        guard live === call, !call.requested, let device, online else { return }
+        guard live === call, !call.ending, !call.requested, let device, online else { return }
         do {
             try configureAudio(call)
             let message = try device.packet(kind: "dial", call: call.id, peer: call.peer, video: call.video)
@@ -552,8 +588,10 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         }
         media.videoChanged = { [weak self] in self?.screen?.update() }
         media.connected = { [weak self, weak call] in
-            guard let self, let call, self.live === call, call.connectedAt == nil else { return }
+            guard let self, let call, self.live === call, !call.ending, call.connectedAt == nil else { return }
             call.connectedAt = Date()
+            self.updateRingback()
+            call.media.setMuted(call.muted)
             call.phase = "Соединение установлено"
             if call.caller, call.usingSystem { self.provider?.reportOutgoingCall(with: call.uuid, connectedAt: call.connectedAt) }
             if call.video, !AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: {
@@ -562,7 +600,8 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
             self.refresh()
         }
         media.begin(turn: grant, video: call.video, caller: call.caller)
-        media.setMuted(call.muted)
+        // Keep the microphone closed until the local progress tone has stopped.
+        media.setMuted(call.connectedAt == nil || call.muted)
         if call.video, !call.cameraEnabled { media.setCamera(false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self, weak call] in
             if let self, let call, self.live === call, call.connectedAt == nil {
@@ -584,8 +623,9 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     private func applyMute(_ value: Bool) {
-        live?.muted = value
-        live?.media.setMuted(value)
+        guard let call = live else { return }
+        call.muted = value
+        call.media.setMuted(call.connectedAt == nil || value)
         refresh()
     }
 
@@ -605,7 +645,9 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     func hangUp() {
-        guard let call = live else { return }
+        guard let call = live, !call.ending else { return }
+        call.ending = true
+        updateRingback()
         if call.usingSystem {
             controller.request(CXTransaction(action: CXEndCallAction(call: call.uuid))) { [weak self] error in
                 guard error != nil else { return }
@@ -619,6 +661,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     private func finish(_ message: String, tellPeer: Bool, reason: CXCallEndedReason, bySystem: Bool = false) {
         guard let call = live else { return }
         live = nil
+        call.ringback.update(playing: false)
         if tellPeer, online, !call.caller || call.requested { send(AvaWire.Packet(kind: "end", id: call.id)) }
         call.systemAnswer?.fail()
         call.systemAnswer = nil
@@ -686,11 +729,14 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         systemAudio = true
+        live?.interrupted = false
         AvaCallMedia.activate(audioSession)
+        updateRingback()
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         systemAudio = false
+        updateRingback()
         AvaCallMedia.deactivate(audioSession)
     }
 }

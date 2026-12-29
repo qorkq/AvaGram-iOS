@@ -26,6 +26,7 @@ struct DeviceTests {
             precondition(!AvaWire.validHost(bad))
         }
         try wire()
+        ringback()
         print("PASS • encrypted archive, media, versioning, retention and signed calls")
     }
 
@@ -727,6 +728,33 @@ struct DeviceTests {
         let older = try JSONDecoder().decode(AvaRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
         precondition(older.originalStableId == nil && older.key == rows[0].key)
         print("PASS • timeline bounds, duplicate suppression, private media exclusion, duration and persisted direction")
+    }
+
+    static func ringback() {
+        for mask in 0 ..< 32 {
+            let play = AvaRingback.shouldPlay(outgoing: mask & 1 != 0, dialed: mask & 2 != 0,
+                audioActive: mask & 4 != 0, connected: mask & 8 != 0, ending: mask & 16 != 0)
+            precondition(play == (mask == 7))
+        }
+        let wave = AvaRingback.makeWave()
+        let frames = 54_400
+        precondition(wave.count == 44 + 2 * frames)
+        precondition(wave.prefix(4) == Data("RIFF".utf8))
+        precondition(wave[8 ..< 16] == Data("WAVEfmt ".utf8))
+        precondition(wave[36 ..< 40] == Data("data".utf8))
+        let two = AvaRingback.makeWave(cycles: 2)
+        precondition(two.dropFirst(44) == wave.dropFirst(44) + wave.dropFirst(44))
+        var peaks = [0, 0]
+        for frame in 0 ..< frames {
+            let offset = 44 + 2 * frame
+            let sample = abs(Int(Int16(bitPattern: UInt16(wave[offset]) | UInt16(wave[offset + 1]) << 8)))
+            let pulse = frame < 5_120 ? 0 : (7_680 ..< 16_000).contains(frame) ? 1 : -1
+            if pulse < 0 { precondition(sample == 0) }
+            else { peaks[pulse] = max(peaks[pulse], sample) }
+            if [0, 5_119, 7_680, 15_999].contains(frame) { precondition(sample == 0) }
+        }
+        precondition(peaks.allSatisfy { (5_500 ... 5_900).contains($0) })
+        print("PASS • outgoing progress only, 32 audio states, two soft pulses and seamless silent loop")
     }
 
     static func wire() throws {

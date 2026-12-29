@@ -1077,8 +1077,18 @@ public final class AccountContextImpl: AccountContext {
         }
     }
     
+    private func avaCallBinding(_ peerId: EnginePeer.Id) -> String? {
+        guard self.avaArchive != nil, peerId.namespace == Namespaces.Peer.CloudUser, peerId != self.account.peerId else { return nil }
+        return AvaCallClient.binding(account: self.account.id.int64, peer: peerId.toInt64())
+    }
+
+    public func hasAvaCallContact(peerId: EnginePeer.Id) -> Bool {
+        guard let binding = self.avaCallBinding(peerId) else { return false }
+        return AvaCallClient.shared.contact(for: binding) != nil
+    }
+
     public func requestCall(peerId: EnginePeer.Id, isVideo: Bool, completion: @escaping () -> Void) {
-        if self.avaArchive != nil, AvaCallClient.shared.callIfPaired(binding: AvaCallClient.binding(account: self.account.id.int64, peer: peerId.toInt64()), video: isVideo) {
+        if let binding = self.avaCallBinding(peerId), AvaCallClient.shared.callIfPaired(binding: binding, video: isVideo) {
             completion()
             return
         }
