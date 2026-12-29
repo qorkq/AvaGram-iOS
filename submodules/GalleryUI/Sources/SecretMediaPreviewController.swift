@@ -407,7 +407,12 @@ public final class SecretMediaPreviewController: ViewController {
                             }
                         }
                         
-                        if let beginTimeAndTimeout = beginTimeAndTimeout {
+                        if strongSelf.avaHeldPhoto {
+                            // Keep the familiar action button without a live timer.
+                            // This is a presentation-only status, not a Postbox update.
+                            strongSelf.controllerNode.beginTimeAndTimeout = (0, 0, true)
+                            strongSelf.controllerNode.timeoutNode?.view.accessibilityLabel = "Скачать или сжечь"
+                        } else if let beginTimeAndTimeout = beginTimeAndTimeout {
                             strongSelf.controllerNode.beginTimeAndTimeout = beginTimeAndTimeout
                         }
                         
@@ -679,7 +684,7 @@ public final class SecretMediaPreviewController: ViewController {
                 }
                 
                 if self.isNodeLoaded {
-                    if let beginTimeAndTimeout = beginTimeAndTimeout {
+                    if !self.avaHeldPhoto, let beginTimeAndTimeout = beginTimeAndTimeout {
                         self.controllerNode.beginTimeAndTimeout = beginTimeAndTimeout
                     }
                 }

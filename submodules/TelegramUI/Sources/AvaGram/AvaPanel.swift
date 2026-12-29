@@ -27,6 +27,7 @@ final class AvaPanel: UITableViewController {
         let peer: Int64
         let kind: AvaChatKind
         let binding: String?
+        var name: String?
     }
     private enum Item {
         case connect, myLink, alerts, pair, voice, video, unpair, archive, archiveAll, enabled, chat, inline
@@ -418,7 +419,7 @@ final class AvaPanel: UITableViewController {
             case .ghost: page = .ghost
             default: page = .rules(.account)
             }
-            let controller = AvaAdvancedSettings(archive: archive, page: page, onUpdate: { [weak self] in
+            let controller = AvaAdvancedSettings(archive: archive, page: page, chatName: item == .chatRules ? chat?.name : nil, onUpdate: { [weak self] in
                 self?.rebuild()
                 self?.onUpdate()
             })

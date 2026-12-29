@@ -156,7 +156,12 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         step(21.5) { enter(navigation.topViewController as? AvaAdvancedSettings, 3, 4, "exceptions") }
         step(22.7) { enter(navigation.topViewController as? AvaAdvancedSettings, 1, 0, "peer rule") }
         step(23.9) {
-            guard navigation.topViewController?.title == "Правила чата" else { note("chat rules", failure: true); return }
+            guard let rules = navigation.topViewController as? AvaAdvancedSettings, rules.title == "Правила чата",
+                  let cell = rules.tableView.cellForRow(at: IndexPath(row: 0, section: 0)),
+                  (cell.contentConfiguration as? UIListContentConfiguration)?.text == "Алексей" else {
+                note("chat rules", failure: true)
+                return
+            }
             window.overrideUserInterfaceStyle = .dark
             navigation.popToRootViewController(animated: true)
         }

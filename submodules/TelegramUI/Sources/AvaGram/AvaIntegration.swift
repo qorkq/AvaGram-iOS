@@ -111,7 +111,8 @@ extension ChatControllerImpl {
         let allowCalls = recipient.namespace == Namespaces.Peer.CloudUser && recipient != context.account.peerId &&
             !recipient.isTelegramNotifications && !recipient.isVerificationCodes && !recipient.isReplies
         let binding = allowCalls ? AvaCallClient.binding(account: context.account.id.int64, peer: recipient.toInt64()) : nil
-        let chat = AvaPanel.Chat(peer: peer.toInt64(), kind: kind, binding: binding)
+        let name = AvaArchive.displayName(self.contentData?.state.peerView?.peers[recipient], fallback: "Этот чат")
+        let chat = AvaPanel.Chat(peer: peer.toInt64(), kind: kind, binding: binding, name: name)
         context.showAvaSettings(chat: chat, from: root) { [weak self] in
             if let self, self.isNodeLoaded { self.chatDisplayNode.refreshAvaScreenshotProtection() }
         }

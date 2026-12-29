@@ -76,7 +76,7 @@ record=
 find "$data/Documents" -maxdepth 1 -name 'qa-*' -exec basename {} \; | sort > "$output/phases.log"
 cat "$output/phases.log"
 if ! grep -Eq '^qa-visible-[34]$' "$output/phases.log" || ! test -f "$data/Documents/qa-verified" || \
-   ! test -f "$data/Documents/qa-communities-verified" || ! test -f "$data/Documents/qa-opacity-verified" || \
+   ! test -f "$data/Documents/qa-photo-verified" || ! test -f "$data/Documents/qa-emoji-verified" || ! test -f "$data/Documents/qa-communities-verified" || ! test -f "$data/Documents/qa-opacity-verified" || \
    ! test -f "$data/Documents/qa-voice-playing" || ! test -f "$data/Documents/qa-gallery"; then
   xcrun simctl spawn "$device" log show --last 90s --style compact --predicate 'process == "Telegram" AND (messageType == error OR messageType == fault)' 2>/dev/null \
     | cut -c1-245 | tail -25 || true
@@ -98,4 +98,4 @@ PY
   exit 1
 fi
 test -s "$output/preview.mp4" && test -s "$output/before.png" && test -s "$output/after.png"
-echo "PASS • Telegram chat, opacity, group, topic and channel revisions, photo, voice and document"
+echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice and document"

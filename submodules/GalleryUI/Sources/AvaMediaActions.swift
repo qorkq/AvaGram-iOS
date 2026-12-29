@@ -44,7 +44,10 @@ public final class AvaMediaActions: NSObject, UIDocumentPickerDelegate, UIAdapti
             owner.present(alert, animated: true)
         }
         if let sheet = owner.presentedViewController as? UIAlertController {
-            sheet.dismiss(animated: true, completion: show)
+            if sheet.isBeingDismissed, let coordinator = sheet.transitionCoordinator,
+               coordinator.animate(alongsideTransition: nil, completion: { _ in show() }) { return }
+            if sheet.isBeingDismissed { DispatchQueue.main.async(execute: show) }
+            else { sheet.dismiss(animated: true, completion: show) }
         } else { show() }
     }
 

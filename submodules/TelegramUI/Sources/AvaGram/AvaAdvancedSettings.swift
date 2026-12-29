@@ -106,14 +106,16 @@ final class AvaAdvancedSettings: UITableViewController {
     private let archive: AvaArchiveAccess
     private let page: Page
     private let onUpdate: () -> Void
+    private let chatName: String?
     private var groups: [Group] = []
     private var peers: [Int64: Peer] = [:]
     private var lookupFailed = false
     private var searchText = ""
 
-    init(archive: AvaArchiveAccess, page: Page, onUpdate: @escaping () -> Void) {
+    init(archive: AvaArchiveAccess, page: Page, chatName: String? = nil, onUpdate: @escaping () -> Void) {
         self.archive = archive
         self.page = page
+        self.chatName = chatName
         self.onUpdate = onUpdate
         super.init(style: .insetGrouped)
         navigationItem.largeTitleDisplayMode = .never
@@ -191,7 +193,7 @@ final class AvaAdvancedSettings: UITableViewController {
             case let .chat(id, _):
                 title = "Правила чата"
                 let value = prefs.chats[id].map { $0 ? "Сохранять" : "Исключить" } ?? "По общим правилам"
-                general = [Row("Этот чат", "bubble.left.and.bubble.right.fill", value, .chat)]
+                general = [Row(chatName ?? "Этот чат", "bubble.left.and.bubble.right.fill", value, .chat)]
             }
             if !general.isEmpty {
                 contents.append(Group(nil, prefs.enabled ? nil : "Архив аккаунта выключен. Правила сохранятся на будущее.", general))
@@ -306,7 +308,8 @@ final class AvaAdvancedSettings: UITableViewController {
                 peers[id] ?? Peer(id: id, name: "Чат \(id)", kind: prefs.exceptionKinds?[id] ?? .unavailable)
             }.filter(matches).sorted(by: sorted).map(chatRow)
             let choices = peers.values.filter { !ids.contains($0.id) && matches($0) }.sorted(by: sorted).map(chatRow)
-            contents.append(Group("Особые правила", exceptions.isEmpty ? "Нет подходящих исключений." : "Откройте чат и выберите «Вернуть общие правила», чтобы снять исключение.", exceptions))
+            let noExceptions = searchText.isEmpty ? "Исключений пока нет." : "Нет подходящих исключений."
+            contents.append(Group("Особые правила", exceptions.isEmpty ? noExceptions : "Откройте чат и выберите «Вернуть общие правила», чтобы снять исключение.", exceptions))
             contents.append(Group("Добавить из архива", lookupFailed ? "Не удалось открыть список. Разблокируйте устройство и попробуйте ещё раз." :
                 "Если чата ещё нет в архиве, удерживайте его аватар в переписке и выберите AvaGram → Правила чата.", choices))
         }
@@ -437,12 +440,15 @@ final class AvaAdvancedSettings: UITableViewController {
         let target = scope
         switch row.action {
         case let .open(page):
-            let screen = AvaAdvancedSettings(archive: archive, page: page, onUpdate: onUpdate)
+            let name: String?
+            if case let .rules(.chat(id, _)) = page { name = peers[id]?.name ?? row.title }
+            else { name = chatName }
+            let screen = AvaAdvancedSettings(archive: archive, page: page, chatName: name, onUpdate: onUpdate)
             navigationController?.pushViewController(screen, animated: true)
         case .toggle: break
         case .chat:
             guard case let .chat(peer, kind) = target else { return }
-            choose("Этот чат", source: source, choices: [("По общим правилам", 0), ("Сохранять", 1), ("Исключить", 2)]) { [weak self] value in
+            choose(chatName ?? "Этот чат", source: source, choices: [("По общим правилам", 0), ("Сохранять", 1), ("Исключить", 2)]) { [weak self] value in
                 self?.update { $0.setChat(peer, kind: kind, enabled: value == 0 ? nil : value == 1) }
             }
         case .reset:

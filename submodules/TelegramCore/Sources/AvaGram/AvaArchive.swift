@@ -263,7 +263,8 @@ public final class AvaArchive: AvaArchiveAccess {
         // Open a reader while the gallery still owns the file. On iOS an open
         // descriptor stays valid even when Telegram unlinks the cache on consume.
         var readers: [String: MediaBoxFileReader] = [:]
-        for job in Self.jobs(for: message, displayedImage: displayedImage) {
+        let selected = shouldHoldPhoto(message, cache: cache) ? nil : displayedImage
+        for job in Self.jobs(for: message, displayedImage: selected) {
             if let path = box.completedResourceStoragePath(job.reference.resource),
                let reader = MediaBoxContent.reader(path: path) {
                 readers[job.item.resource] = reader
@@ -286,9 +287,17 @@ public final class AvaArchive: AvaArchiveAccess {
     }
 
     public func shouldHoldPhoto(_ message: Message, cache: CachedPeerData?) -> Bool {
-        options.canHoldPhoto && message.media.contains(where: { $0 is TelegramMediaImage })
-            && (message.autoclearAttribute?.countdownBeginTime ?? 0) == 0 && (message.autoremoveAttribute?.countdownBeginTime ?? 0) == 0
-            && eligibleForViewOnce(message, cache: cache)
+        guard options.canHoldPhoto, message.media.contains(where: { $0 is TelegramMediaImage }),
+              eligibleForViewOnce(message, cache: cache) else { return false }
+        // A cloud chat can have an independent, already running auto-delete
+        // period. Only the timer belonging to the photo counts as a view.
+        if let timer = message.autoclearAttribute, timer.timeout == viewOnceTimeout {
+            return (timer.countdownBeginTime ?? 0) == 0
+        }
+        if let timer = message.autoremoveAttribute, timer.timeout == viewOnceTimeout {
+            return (timer.countdownBeginTime ?? 0) == 0
+        }
+        return false
     }
 
     /// Saving an original is a local operation. It is also available before the
@@ -395,8 +404,8 @@ public final class AvaArchive: AvaArchiveAccess {
                         encoder.outputFormatting = [.sortedKeys]
                         revision.entities = try? encoder.encode(formatting.entities)
                     }
-                    let record = AvaRecord(key: key, chat: Self.name(message.peers[message.id.peerId], fallback: "Чат"),
-                                           sender: Self.name(message.author, fallback: message.flags.contains(.Incoming) ? "Собеседник" : "Вы"),
+                    let record = AvaRecord(key: key, chat: Self.displayName(message.peers[message.id.peerId], fallback: "Чат"),
+                                           sender: Self.displayName(message.author, fallback: message.flags.contains(.Incoming) ? "Собеседник" : "Вы"),
                                            sentAt: message.timestamp, group: message.groupingKey, viewOnce: opened || automatic, versions: [revision], capturedAt: now,
                                            incoming: message.flags.contains(.Incoming), authorId: message.author?.id.toInt64(), thread: message.threadId,
                                            originalStableId: message.stableId, originalStableVersion: message.stableVersion,
@@ -444,7 +453,7 @@ public final class AvaArchive: AvaArchiveAccess {
         }
     }
 
-    private static func name(_ peer: Peer?, fallback: String) -> String {
+    public static func displayName(_ peer: Peer?, fallback: String) -> String {
         if let user = peer as? TelegramUser {
             let name = [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " ").trimmingCharacters(in: .whitespaces)
             return name.isEmpty ? (user.username ?? fallback) : name
@@ -973,7 +982,7 @@ public final class AvaArchive: AvaArchiveAccess {
     /// The gallery may become visible before its largest image has finished loading.
     /// A short, bounded wait happens only after the user picks a destination.
     public func exportOpened(_ id: MessageId, completion: @escaping (Result<URL, Error>) -> Void) {
-        let deadline = DispatchTime.now() + 30.0
+        let deadline = DispatchTime.now() + 90.0
         waitForOpened(Self.key(id), deadline: deadline, completion: completion)
     }
 

@@ -11,6 +11,12 @@ public enum AvaSimulatorChat {
     private static let me = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000101))
     public static let partner = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000102))
     private static let removedNumbers: [Int32] = [2, 4, 5, 6]
+    private static let emojiId: Int64 = 700000042
+    private static let caption = "Этот снимок покажут на выставке 🌟 🌟"
+    private static let starRanges: [Range<Int>] = {
+        let end = caption.utf16.count
+        return [(end - 5) ..< (end - 3), (end - 2) ..< end]
+    }()
 
     public static func mark(_ phase: String) {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -94,6 +100,20 @@ public enum AvaSimulatorChat {
         let photoData = try! Data(contentsOf: Bundle.main.url(forResource: "Apollo17", withExtension: "jpg")!)
         let voiceData = try! Data(contentsOf: Bundle.main.url(forResource: "Voice", withExtension: "ogg")!)
         let fileData = Data("18.00   Планетарий\n19.30   Прогулка".utf8)
+        // A small original star with two eyes, distinct from the ordinary
+        // Unicode character. Two text ranges share one local WebP document.
+        let starData = Data(base64Encoded: "UklGRsABAABXRUJQVlA4TLQBAAAvY8AYEB8gECBTdpT4IRAgHGhSbJFAgDJWnLDK/AfA9isPcltrj2PnB0NW4Zj9CFPOMHYVDIn7FuXe1I+8RauApy8Q9ZPQuICI/k+AXfPdA9QHIFwuEy9XPqTL1Z3Loadwsbxqjhcrm5Z0sbppYdAuDeIQxkh6GpIbccgqaR5SGmnIJmkZUhtcil2SCBeq6PhEF5wRXAVYGzOQHJUOaGWaW2NpEM2s0Fb7qUGyQnOXs0HKh03+5RANVvXPEKyuGjljVhjylMwy+wiimbENWAhmVtcBM2Zmhcb9l6T7r8ZTOmS2w22SdJsOC/FgrF0zoVE5TNObNE1vkp6wZmHvIbUyW8dCbBmrpNsk6TZJmgknhY6nZKeZXbr/knT/JYl4ZmzyLgRHxfWEOQu7h+TJbI6F6DFWx0xwVZ+5iytdZXMsV6kuHm536OHwhYvI+zTi5zj2vtyYWRuxD9jHzMDat0riuEtz19xYRzzBe6CnrFoAq7BpTh1PEC0DPdsCmFmFbel4gmhmGej4ANixwgcfEBsZcFXA2hXoSCelL5xYV7Lz0hMc1pHMW1wElxEcyfzFEzrM898H")!
+        let starResource = LocalFileMediaResource(fileId: 30005, size: Int64(starData.count))
+        account.postbox.mediaBox.storeResourceData(starResource.id, data: starData, synchronous: true)
+        let starFile = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: emojiId),
+            partialReference: nil, resource: starResource, previewRepresentations: [], videoThumbnails: [],
+            immediateThumbnailData: nil, mimeType: "image/webp", size: Int64(starData.count), attributes: [
+                .FileName(fileName: "star.webp"), .ImageSize(size: PixelDimensions(width: 100, height: 100)),
+                .CustomEmoji(isPremium: true, isSingleColor: false, alt: "🌟", packReference: nil)
+            ], alternativeRepresentations: [])
+        let starText = TextEntitiesMessageAttribute(entities: starRanges.map {
+            MessageTextEntity(range: $0, type: .CustomEmoji(stickerPack: nil, fileId: emojiId))
+        })
         let photoResource = LocalFileMediaResource(fileId: 30001, size: Int64(photoData.count))
         let voiceResource = LocalFileMediaResource(fileId: 30002, size: Int64(voiceData.count))
         let docResource = LocalFileMediaResource(fileId: 30003, size: Int64(fileData.count))
@@ -117,17 +137,18 @@ public enum AvaSimulatorChat {
         func message(_ number: Int32, _ incoming: Bool, _ text: String, _ media: [Media] = [], tags: MessageTags = []) -> StoreMessage {
             return StoreMessage(id: messageId(number), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
                                 timestamp: now - (8 - number) * 55, flags: incoming ? [.Incoming] : [], tags: tags, globalTags: [],
-                                localTags: [], forwardInfo: nil, authorId: incoming ? partner : me, text: text, attributes: [], media: media)
+                                localTags: [], forwardInfo: nil, authorId: incoming ? partner : me, text: text, attributes: number == 5 ? [starText] : [], media: media)
         }
         let messages: [StoreMessage] = [
             message(2, true, "Да, давай встретимся у входа в шесть."),
             message(3, false, "Договорились!"),
             message(4, true, "", [voice], tags: .voiceOrInstantVideo),
-            message(5, true, "Вот этот снимок покажут на выставке", [image]),
+            message(5, true, caption, [image]),
             message(6, false, "", [document]),
             message(7, true, "Билеты уже у меня ❤️")
         ]
         return account.postbox.transaction { tx -> Void in
+            tx.storeMediaIfNotPresent(media: starFile)
             let _ = tx.addMessages(messages, location: .UpperHistoryBlock)
             tx.removeHole(peerId: partner, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
             tx.resetIncomingReadStates([partner: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: 7, maxOutgoingReadId: 7,
@@ -170,6 +191,31 @@ public enum AvaSimulatorChat {
                     var local = 0
                     for row in gone {
                         let projected = AvaDeletedMessageAttribute(record: row, archive: archive).displayContent()
+                        if row.key.number == 5 {
+                            let key = MediaId(namespace: Namespaces.Media.CloudFile, id: emojiId)
+                            let entities = projected.attributes.compactMap { ($0 as? TextEntitiesMessageAttribute)?.entities }.flatMap { $0 }
+                            let custom = entities.filter {
+                                if case let .CustomEmoji(_, id) = $0.type { return id == emojiId }
+                                return false
+                            }
+                            guard row.latest.emojiFiles?.count == 1, row.latest.emojiFiles?.first?.isStored == true,
+                                  projected.text == caption, projected.media.count == 1,
+                                  custom.map(\.range) == starRanges, projected.associatedMedia.count == 1,
+                                  let file = projected.associatedMedia[key] as? TelegramMediaFile, file.isCustomEmoji,
+                                  file.isStaticEmoji, file.resource is ScopedLocalMediaResource else {
+                                mark("emoji-mismatch")
+                                return
+                            }
+                            var fallback = row
+                            fallback.versions[fallback.versions.count - 1].emojiFiles = nil
+                            let plain = AvaDeletedMessageAttribute(record: fallback, archive: archive).displayContent()
+                            guard plain.text == caption, plain.associatedMedia.isEmpty,
+                                  !plain.attributes.contains(where: { $0 is TextEntitiesMessageAttribute }) else {
+                                mark("emoji-fallback-mismatch")
+                                return
+                            }
+                            mark("emoji-verified")
+                        }
                         for media in projected.media {
                             if media is TelegramMediaFile || media is TelegramMediaImage { local += 1 }
                         }
@@ -177,6 +223,77 @@ public enum AvaSimulatorChat {
                     guard local == 3 else { mark("media-\(local)"); return }
                     mark("verified")
                     verifyOtherChats(account: account, archive: archive)
+                }
+            }
+        })
+    }
+
+    /// Use an isolated, offline peer and the same Postbox consumption operation
+    /// as the app. No receipt is ever transmitted to a real Telegram account.
+    private static func verifyPhotoState(account: Account, archive: AvaArchive, image: TelegramMediaImage, bytes: Data) {
+        let peer = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000103))
+        let id = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 45)
+        let stamp = Int32(Date().timeIntervalSince1970)
+        var options = archive.options
+        options.allowViewOnce = true
+        options.privacy.manualBurn = true
+        archive.setOptions(options)
+        let photo = StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+            timestamp: stamp, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
+            authorId: peer, text: "", attributes: [
+                AutoremoveTimeoutMessageAttribute(timeout: 86400, countdownBeginTime: stamp),
+                AutoclearTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: nil),
+                ConsumableContentMessageAttribute(consumed: false)
+            ], media: [image])
+        func export(_ phase: String, then: @escaping () -> Void) {
+            archive.exportOpened(id) { result in
+                guard case let .success(url) = result else { mark("photo-export-failed-" + phase); return }
+                defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+                guard let original = try? Data(contentsOf: url), original == bytes else {
+                    mark("photo-original-mismatch-" + phase)
+                    return
+                }
+                mark("photo-export-" + phase)
+                then()
+            }
+        }
+        let _ = (account.postbox.transaction { tx -> Message? in
+            tx.updatePeersInternal([user(peer, "Иван", "Нестеров")]) { _, other in other }
+            let _ = tx.addMessages([photo], location: .Random)
+            return tx.getMessage(id)
+        } |> deliverOnMainQueue).start(next: { message in
+            guard let message, archive.shouldHoldPhoto(message, cache: nil) else { mark("photo-ineligible"); return }
+            archive.savePhoto(message, cache: nil) { saved in
+                guard saved else { mark("photo-unsaved"); return }
+                archive.captureOpened(message, cache: nil)
+                archive.captureOpened(message, cache: nil)
+                export("before") {
+                    let _ = (account.postbox.transaction { tx -> Bool in
+                        guard let actual = tx.getMessage(id) else { return false }
+                        return actual.autoclearAttribute?.countdownBeginTime == nil &&
+                            actual.attributes.contains(where: { ($0 as? ConsumableContentMessageAttribute)?.consumed == false })
+                    } |> deliverOnMainQueue).start(next: { intact in
+                        guard intact else { mark("photo-reported-early"); return }
+                        archive.burnPhoto(message, cache: nil) { success in
+                            guard success else { mark("photo-report-failed"); return }
+                            let _ = (account.postbox.transaction { tx -> Bool in
+                                guard let actual = tx.getMessage(id) else { return true }
+                                let consumed = actual.attributes.contains(where: { ($0 as? ConsumableContentMessageAttribute)?.consumed == true })
+                                tx.deleteMessages([id], forEachMedia: nil)
+                                return consumed && (actual.autoclearAttribute?.countdownBeginTime ?? 0) > 0
+                            } |> deliverOnMainQueue).start(next: { queued in
+                                guard queued else { mark("photo-missing-receipt"); return }
+                                export("after") {
+                                    archive.record(for: id) { row in
+                                        guard let row, row.keptPhoto, row.photoState == .reported, row.removedAt != nil else {
+                                            mark("photo-lost"); return
+                                        }
+                                        mark("photo-verified")
+                                    }
+                                }
+                            })
+                        }
+                    })
                 }
             }
         })
@@ -242,6 +359,7 @@ public enum AvaSimulatorChat {
                     }
                 }
                 mark("communities-verified")
+                verifyPhotoState(account: account, archive: archive, image: image, bytes: photoData)
             }
         })
     }
