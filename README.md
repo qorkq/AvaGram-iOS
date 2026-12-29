@@ -8,7 +8,7 @@ The archive runs on the device. It cannot recover messages it never received or 
 
 ## Test and build
 
-The workflows run manually on the public repository's main branch. The client workflow uses placeholder credentials, has read-only repository permissions and requires no Apple account. A device build produces an unsigned, encrypted template. A simulator build runs the chat with synthetic fixtures and a disposable account. No test account, launch hook or chat fixture is built into the device app.
+The workflows run manually on the public repository's main branch. The client workflow uses placeholder credentials, has read-only repository permissions and requires no Apple account. A device build produces an unsigned, encrypted template. The full client requires the iOS 27 SDK. Xcode 26 runners are reserved for the standalone settings preview. A simulator build runs the chat with synthetic fixtures and a disposable account. No test account, launch hook or chat fixture is built into the device app.
 
 Run `bash AvaGram/Tools/device-test.sh` on macOS to check archive, media and call state. Run `python3 -B AvaGram/Tests/personalize_test.py` with OpenSSL 3 available for offline packaging tests.
 
@@ -24,7 +24,7 @@ openssl3="$(brew --prefix openssl@3)/bin/openssl"
   -keyout "$keys/recipient.key" -out "$keys/recipient.pem" \
   -subj '/CN=AvaGram template recipient'
 cert="$(base64 < "$keys/recipient.pem" | tr -d '\n')"
-gh workflow run iphone.yml --ref main -f machine=xcode-27 -f target=ipa -f recipient="$cert"
+gh workflow run iphone.yml --ref main -f target=ipa -f recipient="$cert"
 gh run list --workflow iphone.yml --limit 3
 ```
 

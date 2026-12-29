@@ -70,9 +70,9 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         }
         // Space steps relative to the preceding UI action. On first boot a
         // blocked main thread must not execute several queued taps at once.
-        var steps: [(Double, () -> Void)] = []
-        func step(_ time: Double, _ action: @escaping () -> Void) {
-            steps.append((time, action))
+        var steps: [(time: Double, waitForDismissal: Bool, action: () -> Void)] = []
+        func step(_ time: Double, afterDismissal: Bool = false, _ action: @escaping () -> Void) {
+            steps.append((time, afterDismissal, action))
         }
         note("launch")
         step(1.4) {
@@ -112,7 +112,7 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             exportVerified = true
             sheet.dismiss(animated: true)
         }
-        step(8.35) { window.overrideUserInterfaceStyle = .light }
+        step(8.35, afterDismissal: true) { window.overrideUserInterfaceStyle = .light }
         step(8.9) {
             guard navigation.viewControllers.count == 3 else { note("detail", failure: true); return }
             navigation.popViewController(animated: true)
@@ -129,7 +129,7 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { screen.ended("Звонок завершён") }
             })
         }
-        step(14.5) {
+        step(14.5, afterDismissal: true) {
             guard navigation.topViewController is AvaRecordList, navigation.presentedViewController == nil else {
                 note("return to archive", failure: true); return
             }
@@ -216,7 +216,7 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             note("kept photo can be exported")
             sheet.dismiss(animated: true)
         }
-        step(38.1) { navigation.popToRootViewController(animated: true) }
+        step(38.1, afterDismissal: true) { navigation.popToRootViewController(animated: true) }
         step(39.6) {
             func finish(attempt: Int) {
                 if navigation.presentedViewController != nil && attempt < 16 {
@@ -234,12 +234,20 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         let sequence = steps
         func run(_ index: Int) {
             guard index < sequence.count else { return }
-            let delay = sequence[index].0 - (index == 0 ? 0 : sequence[index - 1].0)
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            let current = sequence[index]
+            let delay = current.time - (index == 0 ? 0 : sequence[index - 1].time)
+            func perform(_ attempts: Int) {
+                // A slow simulator may need several seconds for the initial
+                // call presentation. Start the next step only after dismissal.
+                if current.waitForDismissal && navigation.presentedViewController != nil && attempts < 80 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { perform(attempts + 1) }
+                    return
+                }
                 note("before step \(index + 1)")
-                sequence[index].1()
+                current.action()
                 run(index + 1)
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { perform(0) }
         }
         DispatchQueue.main.async { run(0) }
     }
