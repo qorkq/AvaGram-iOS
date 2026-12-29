@@ -331,7 +331,7 @@ final class AvaRecordDetail: UITableViewController {
             lines.append("Исчезло из чата " + avaDateFormatter.string(from: removed))
         }
         if record.keptPhoto {
-            if record.photoState == .reported { lines.append("Сожжено в Telegram · копия в AvaGram") }
+            if record.photoState == .reported { lines.append("Открытие отмечено на iPhone · копия в AvaGram") }
             else { lines.append("Фото сохранено до удаления вручную") }
         } else if record.viewOnce { lines.append("Одноразовое медиа") }
         if record.versions.contains(where: { $0.attachments.contains(where: { $0.isStored }) }) {

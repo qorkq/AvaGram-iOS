@@ -17,6 +17,7 @@ struct DeviceTests {
         try viewOnceAndLimits()
         try photoLifetime()
         try inlineEmojiHistory()
+        try rapidEmojiEdits()
         try attachmentVersionsAndIsolation()
         try advancedRules()
         precondition(AvaWire.validHost("calls.example.org"))
@@ -327,6 +328,56 @@ struct DeviceTests {
         let stale = try vault.linkEmoji(key, entities: first, files: [star])
         precondition(!stale && vault.mediaBytes == 0 && vault.count == 0)
         print("PASS • inline premium emoji, repeated ranges, late files, edits, deletion, restart, export and cleanup")
+    }
+
+    static func rapidEmojiEdits() throws {
+        let key = AvaMessageKey(peer: 90, namespace: 0, number: 31)
+        let first = Data("before".utf8), second = Data("after".utf8)
+        let now = Date(timeIntervalSince1970: 100)
+        var requests = AvaEmojiRequests()
+        precondition(requests.begin(key, version: first, network: true, now: now))
+        precondition(!requests.begin(key, version: first, network: true, now: now.addingTimeInterval(0.1)))
+        precondition(requests.begin(key, version: second, network: true, now: now.addingTimeInterval(0.2)))
+        precondition(requests.begin(key, version: second, network: false, now: now.addingTimeInterval(0.3)))
+        precondition(requests.begin(key, version: second, network: true, now: now.addingTimeInterval(0.4)))
+        precondition(!requests.begin(key, version: second, network: true, now: now.addingTimeInterval(25)))
+        precondition(requests.begin(key, version: second, network: true, now: now.addingTimeInterval(31)))
+        for number in 0 ... AvaEmojiRequests.capacity {
+            let item = AvaMessageKey(peer: 91, namespace: 0, number: Int32(number))
+            precondition(requests.begin(item, version: first, network: false, now: now.addingTimeInterval(Double(35 + number))))
+        }
+        precondition(requests.keys.count == AvaEmojiRequests.capacity && !requests.keys.contains(key))
+        requests.removeAll()
+        precondition(requests.keys.isEmpty)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defer { try? FileManager.default.removeItem(at: root) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let star = AvaAttachment(resource: "emoji/11", name: "emoji", kind: "Стикер", mimeType: "image/webp",
+                                 stickerEmoji: "⭐", localId: 55, emojiFileId: 11, emojiPremium: true)
+        var row = AvaRecord(key: key, chat: "Группа", sender: "Оля", sentAt: 7, group: nil, viewOnce: false,
+                            versions: [AvaRevision(text: "⭐", editedAt: 7, attachments: [], entities: first, emojiFiles: [star])],
+                            capturedAt: now, originalStableId: 24, originalStableVersion: 1, chatKind: .group)
+        try vault.capture(row, keepRevisions: false)
+        let blob = Data("original".utf8)
+        try vault.importMedia(key, resource: star.resource, length: Int64(blob.count)) { _, _ in blob }
+        row.originalStableVersion = 2
+        let reused = vault.record(key)?.reusableEmoji([11, 12])
+        precondition(reused?.count == 1 && reused?.first?.isStored == true)
+        precondition(vault.record(key)?.reusableEmoji([12]) == nil)
+        row.versions = [AvaRevision(text: "Привет ⭐ 🌙", editedAt: 7, attachments: [], entities: second, emojiFiles: reused)]
+        try vault.capture(row, keepRevisions: false)
+        try vault.removed(key)
+        vault = try AvaVault(directory: root, secret: secret)
+        let restored = vault.deleted(peer: key.peer).first!
+        precondition(!restored.isEdited && restored.latest.text == "Привет ⭐ 🌙")
+        precondition(restored.latest.emojiFiles?.first?.localId == 55 && vault.mediaBytes == Int64(blob.count))
+        let file = root.appendingPathComponent("export/star")
+        try vault.exportMedia(key, resource: star.resource, to: file)
+        let restoredBytes = try Data(contentsOf: file)
+        precondition(restoredBytes == blob)
+        print("PASS • rapid emoji edits, offline retry, bounded lookups and original file with revision history disabled")
     }
 
     static func photoLifetime() throws {

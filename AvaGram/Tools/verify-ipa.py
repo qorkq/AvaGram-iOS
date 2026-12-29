@@ -63,7 +63,17 @@ with zipfile.ZipFile(src) as z, tempfile.TemporaryDirectory() as work:
     libs = subprocess.check_output(["otool", "-L", main], text=True)
     assert "LiveKitWebRTC.framework/LiveKitWebRTC" in libs, "missing WebRTC linkage"
     raw = Path(main).read_bytes()
-    assert b"calls.example.invalid" in raw
+    local = info.get("AvaGramLocal")
+    if local is not None:
+        # Local parameters stay in Info.plist. A binary containing the
+        # user's host instead of the placeholder did not use this workflow.
+        from personalize import validate
+        assert isinstance(local, dict)
+        assert validate(str(local.get("AppId")), local.get("AppHash"), local.get("CallHost")) == local
+        assert b"calls.example.invalid" in raw
+        assert any(b"AvaGramLocal" in z.read(exe) and b"AppHash" in z.read(exe) for exe in executables), "Missing local app configuration"
+    else:
+        assert b"calls.example.invalid" in raw
     assert b"AvaSimulatorChat" not in raw
     [core] = [f for f in files if re.fullmatch(re.escape(fw) + r"TelegramCore(?:Framework)?\.framework/TelegramCore(?:Framework)?", f)]
     assert b"AvaSimulatorChat" not in z.read(core)

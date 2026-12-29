@@ -754,7 +754,9 @@ open class ChatMessageItemView: ListViewItemNode, ChatMessageItemNodeProtocol {
         // Apply once to the whole item, including stickers, voice summaries
         // and captions. Do not accumulate opacity across layout passes.
         let wasDeleted = self.item?.message.avaDeleted != nil
-        let isDeleted = item.message.avaDeleted != nil
+        let marker = item.message.avaDeleted
+        let isDeleted = marker != nil
+        marker?.restoreInlineEmojiIfNeeded(in: item.message)
         if isDeleted || wasDeleted { self.alpha = isDeleted ? 0.82 : 1.0 }
         self.item = item
     }

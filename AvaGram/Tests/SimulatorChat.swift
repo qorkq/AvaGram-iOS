@@ -206,6 +206,14 @@ public enum AvaSimulatorChat {
                                 mark("emoji-mismatch")
                                 return
                             }
+                            var template = row
+                            template.versions[template.versions.count - 1].emojiFiles?[0].emojiSingleColor = true
+                            let tintable = AvaDeletedMessageAttribute(record: template, archive: archive).displayContent()
+                            guard let single = tintable.associatedMedia[key] as? TelegramMediaFile,
+                                  single.isCustomTemplateEmoji, !file.isCustomTemplateEmoji else {
+                                mark("emoji-tint-mismatch")
+                                return
+                            }
                             var fallback = row
                             fallback.versions[fallback.versions.count - 1].emojiFiles = nil
                             let plain = AvaDeletedMessageAttribute(record: fallback, archive: archive).displayContent()

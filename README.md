@@ -1,5 +1,42 @@
 # AvaGram for iPhone
 
-An independent iOS client based on [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS/tree/4334a025cfdfcbf10ed5d98d5f07914797e7c19f). This project is unaffiliated with Telegram.
+AvaGram is an independent client based on the [Telegram for iOS project](https://github.com/TelegramMessenger/Telegram-iOS/tree/4334a025cfdfcbf10ed5d98d5f07914797e7c19f). It is unaffiliated with Telegram.
 
-The manual toolchain check verifies the standard GitHub-hosted Apple silicon image, Xcode 27.1, the device SDK, the Metal compiler and simulator availability before a full build. No Apple account, Telegram credentials, server or signing keys are used.
+This repository contains the changed client files, original artwork, build scripts and synthetic tests. `AvaGram/Tools/prepare.sh` reconstructs the source tree from the commit in `AvaGram/Tools/pin.txt`, its submodules and this overlay. Upstream files and dependencies retain their individual licenses. See the [upstream instructions](https://github.com/TelegramMessenger/Telegram-iOS/blob/4334a025cfdfcbf10ed5d98d5f07914797e7c19f/README.md).
+
+The archive runs on the device. It cannot recover messages it never received or files it never obtained. The optional calling service requires a separate deployment. This checkout has a reserved placeholder host. Obtain your own [application ID](https://core.telegram.org/api/obtaining_api_id) and review the [API terms](https://core.telegram.org/api/terms) before connecting to Telegram. Features that alter receipt, presence or disappearing-media behavior can violate those terms. Use synthetic data for testing.
+
+## Test and build
+
+The workflows run manually on the public repository's main branch. The client workflow uses placeholder credentials, has read-only repository permissions and requires no Apple account. A device build produces an unsigned, encrypted template. A simulator build runs the chat with synthetic fixtures and a disposable account. No test account, launch hook or chat fixture is built into the device app.
+
+Run `bash AvaGram/Tools/device-test.sh` on macOS to check archive, media and call state. Run `python3 -B AvaGram/Tests/personalize_test.py` with OpenSSL 3 available for offline packaging tests.
+
+### Prepare a device template on a Mac
+
+Use a fresh private directory **outside** this repository and a new pair of files for the recipient. Keep the directory for decryption. The following commands assume GitHub CLI and Homebrew OpenSSL 3.
+
+```bash
+umask 077
+keys="$(mktemp -d "$HOME/.avagram.XXXXXXXX")"
+openssl3="$(brew --prefix openssl@3)/bin/openssl"
+"$openssl3" req -x509 -newkey rsa:3072 -nodes -days 14 \
+  -keyout "$keys/recipient.key" -out "$keys/recipient.pem" \
+  -subj '/CN=AvaGram template recipient'
+cert="$(base64 < "$keys/recipient.pem" | tr -d '\n')"
+gh workflow run iphone.yml --ref main -f machine=xcode-27 -f target=ipa -f recipient="$cert"
+gh run list --workflow iphone.yml --limit 3
+```
+
+Only the public certificate goes to Actions. Never put a private key, account details, call invitation, Telegram parameters or signing identity in a workflow input. Keep the output IPA private as well.
+
+After the run succeeds, substitute the run number shown in the URL for `RUN_ID`, and set your bundle ID and the hostname of your own AvaCall deployment. Use the same bundle ID for subsequent upgrades. Download the artifact within one day.
+
+```bash
+gh run download RUN_ID -n iPhone-template -D "$keys/template"
+python3 -B AvaGram/Tools/personalize.py --keys "$keys" --artifact "$keys/template" --verify-only
+python3 -B AvaGram/Tools/personalize.py --keys "$keys" --artifact "$keys/template" \
+  --bundle org.example.MyClient --call-host calls.example.org
+```
+
+The local prompt accepts the API ID and hash with hidden input. The tool checks the original checksum and package contents, changes only the main Info.plist and writes a new file to Downloads. It refuses to overwrite an existing IPA. The resulting IPA contains your configuration and requires local signing for installation. No signing certificate is included.

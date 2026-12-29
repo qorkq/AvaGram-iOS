@@ -59,7 +59,7 @@ public final class AvaArchive: AvaArchiveAccess {
     private var watchOrder: [String] = []
     private var previewFolders: [AvaMessageKey: URL] = [:]
     private var observed: [AvaMessageKey: (UInt32, Date)] = [:]
-    private var emojiRequests: [AvaMessageKey: Date] = [:]
+    private var emojiRequests = AvaEmojiRequests()
     private var emojiLookup = DisposableSet()
     private var lastTrim = Date.distantPast
     private var notificationPending = false
@@ -348,14 +348,23 @@ public final class AvaArchive: AvaArchiveAccess {
             self.queue.async {
                 guard let vault = self.storage, let row = vault.record(key), row.keptPhoto,
                       row.photoState == .held, row.removedAt == nil else { finish(false); return }
-                let _ = _internal_markMessageContentAsConsumedInteractively(postbox: account.postbox, messageId: message.id)
-                    .startStandalone(completed: {
-                        self.queue.async {
-                            if let vault = self.storage { try? vault.photoReported(key) }
-                            self.notify(immediate: true)
-                            finish(true)
-                        }
-                    })
+                let expected = row.latest.attachments.first(where: { $0.kind == "Фото" && $0.isStored })?.resource
+                let _ = _internal_consumeCurrentContent(postbox: account.postbox, messageId: message.id, matches: { current in
+                    guard current.stableId == message.stableId, let expected,
+                          self.shouldHoldPhoto(current, cache: cache),
+                          Self.jobs(for: current, displayedImage: nil).contains(where: { $0.item.resource == expected }) else { return false }
+                    // If another device has already consumed the cloud photo,
+                    // do not rewrite its timer or present a second success.
+                    return current.id.peerId.namespace == Namespaces.Peer.SecretChat ||
+                        current.attributes.contains(where: { ($0 as? ConsumableContentMessageAttribute)?.consumed == false })
+                }).startStandalone(next: { queued in
+                    guard queued else { finish(false); return }
+                    self.queue.async {
+                        if let vault = self.storage { try? vault.photoReported(key) }
+                        self.notify(immediate: true)
+                        finish(true)
+                    }
+                })
             }
         }
     }
@@ -403,6 +412,9 @@ public final class AvaArchive: AvaArchiveAccess {
                         let encoder = JSONEncoder()
                         encoder.outputFormatting = [.sortedKeys]
                         revision.entities = try? encoder.encode(formatting.entities)
+                        if !opened, !automatic, let previous = vault.record(key) {
+                            revision.emojiFiles = previous.reusableEmoji(Self.emojiIds(formatting.entities))
+                        }
                     }
                     let record = AvaRecord(key: key, chat: Self.displayName(message.peers[message.id.peerId], fallback: "Чат"),
                                            sender: Self.displayName(message.author, fallback: message.flags.contains(.Incoming) ? "Собеседник" : "Вы"),
@@ -566,6 +578,29 @@ public final class AvaArchive: AvaArchiveAccess {
         }
     }
 
+    private static func emojiIds(_ entities: [MessageTextEntity]) -> Set<Int64> {
+        var ids = Set<Int64>()
+        for entity in entities {
+            if case let .CustomEmoji(_, fileId) = entity.type { ids.insert(fileId) }
+        }
+        return ids
+    }
+
+    /// Older builds kept ranges but no documents. Only request a repair
+    /// for cells Telegram is actually laying out, never for a whole channel.
+    fileprivate func restoreEmoji(_ key: AvaMessageKey, peer: PeerId, fallback: AvaChatKind) {
+        queue.async { [weak self] in
+            guard let self, let vault = self.storage, !self.isLocked,
+                  let row = vault.record(key), !row.viewOnce, row.removedAt != nil,
+                  let entities = row.latest.entities else { return }
+            let source = row.chatKind ?? fallback
+            guard self.options.showDeleted, self.options.includes(key.peer, kind: source),
+                  self.options.resolved(.chat(key.peer, source)).saveText != false else { return }
+            self.preserveEmoji(key: key, entities: entities, peer: peer, source: source,
+                               sentAt: row.sentAt, associated: [:], page: true, vault: vault)
+        }
+    }
+
     /// Inline emoji belong to their text ranges. Preserve a local file once
     /// per document and message, even when it occurs more than once in a caption.
     private func preserveEmoji(key: AvaMessageKey, entities: Data, peer: PeerId, source: AvaChatKind, sentAt: Int32,
@@ -573,10 +608,7 @@ public final class AvaArchive: AvaArchiveAccess {
         guard let formatted = try? JSONDecoder().decode([MessageTextEntity].self, from: entities),
               let row = vault.record(key), !row.viewOnce,
               let version = row.versions.last(where: { $0.entities == entities }) else { return }
-        var ids = Set<Int64>()
-        for entity in formatted {
-            if case let .CustomEmoji(_, fileId) = entity.type { ids.insert(fileId) }
-        }
+        var ids = Self.emojiIds(formatted)
         for item in version.emojiFiles ?? [] where item.isStored {
             if let id = item.emojiFileId { ids.remove(id) }
         }
@@ -592,12 +624,10 @@ public final class AvaArchive: AvaArchiveAccess {
             saveEmojiFiles(known, key: key, entities: entities, peer: peer, source: source, sentAt: sentAt, page: page, vault: vault)
         }
         guard !missing.isEmpty, let account else { return }
-        if let date = emojiRequests[key], Date().timeIntervalSince(date) < 30 { return }
-        if emojiRequests.count >= 2048 { emojiRequests.removeAll(keepingCapacity: true) }
-        emojiRequests[key] = Date()
         let current = options
         let rule = current.resolved(.chat(key.peer, source))
         let allowNetwork = current.download && connection.map { rule.allowsFetch(.sticker, on: $0, bytes: 1) } == true
+        guard emojiRequests.begin(key, version: entities, network: allowNetwork) else { return }
         let result = allowNetwork
             ? _internal_resolveInlineStickers(postbox: account.postbox, network: account.network, fileIds: missing)
             : _internal_resolveInlineStickersLocal(postbox: account.postbox, fileIds: missing)
@@ -658,7 +688,7 @@ public final class AvaArchive: AvaArchiveAccess {
                 }
             }
             if changed { notify() }
-        } catch { emojiRequests[key] = nil }
+        } catch { emojiRequests.forget(key) }
     }
 
     private func store(_ job: Job, reader: MediaBoxFileReader, vault: AvaVault) throws {
@@ -728,6 +758,17 @@ public final class AvaArchive: AvaArchiveAccess {
         guard next != connection else { return }
         connection = next
         observed.removeAll()
+        // A cell first displayed without an internet connection may never
+        // be laid out again. Retry the bounded set of recent lookups here.
+        if next != nil, let vault = storage, !isLocked {
+            for key in emojiRequests.keys {
+                guard let row = vault.record(key), !row.viewOnce, let source = row.chatKind,
+                      options.includes(key.peer, kind: source), let entities = row.latest.entities,
+                      options.resolved(.chat(key.peer, source)).saveText != false else { continue }
+                preserveEmoji(key: key, entities: entities, peer: PeerId(key.peer), source: source,
+                              sentAt: row.sentAt, associated: [:], page: true, vault: vault)
+            }
+        }
         let obsolete = transfers.values.filter { !canFetch($0) }
         for job in obsolete {
             transfers.removeValue(forKey: job.tag)
@@ -838,14 +879,6 @@ public final class AvaArchive: AvaArchiveAccess {
                     try? self.trim(storage)
                     let rows = storage.deleted(peer: peer.toInt64(), options: self.options)
                     subscriber.putNext(rows)
-                    // Also recover previously archived formatting from builds that
-                    // stored the entity ids but not the associated emoji documents.
-                    for row in rows where !row.viewOnce {
-                        guard let entities = row.latest.entities, let source = row.chatKind,
-                              self.emojiRequests[row.key] == nil else { continue }
-                        self.preserveEmoji(key: row.key, entities: entities, peer: peer, source: source, sentAt: row.sentAt,
-                                           associated: [:], page: true, vault: storage)
-                    }
                 }
             }
             let center = NotificationCenter.default
@@ -1096,6 +1129,13 @@ public final class AvaDeletedMessageAttribute: MessageAttribute {
     public init(record: AvaRecord, archive: AvaArchive) {
         self.record = record
         self.archive = archive
+    }
+
+    public func restoreInlineEmojiIfNeeded(in message: Message) {
+        guard let record, !record.viewOnce, record.latest.entities != nil,
+              record.key.peer == message.id.peerId.toInt64() else { return }
+        let id = message.id.peerId
+        archive?.restoreEmoji(record.key, peer: id, fallback: AvaArchive.chatKind(id, peer: message.peers[id]))
     }
 
     public init(decoder: PostboxDecoder) { self.record = nil }

@@ -23,7 +23,8 @@ private final class FixtureArchive: AvaArchiveAccess {
             if index == 0 { edits.append(AvaRevision(text: "Встречаемся в воскресенье у причала. Термос я возьму.", editedAt: timestamp + 60, attachments: [photo])) }
             let date = Date(timeIntervalSince1970: Double(timestamp + 120))
             return AvaRecord(key: key, chat: names[index], sender: names[index], sentAt: timestamp,
-                             group: nil, viewOnce: index == 2, versions: edits, removedAt: index == 3 ? nil : date, capturedAt: date)
+                             group: nil, viewOnce: index == 2, versions: edits, removedAt: index == 3 ? nil : date, capturedAt: date,
+                             photoState: index == 2 ? .reported : nil)
         }
         completion(.success(records))
     }
@@ -111,9 +112,9 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             exportVerified = true
             sheet.dismiss(animated: true)
         }
+        step(8.35) { window.overrideUserInterfaceStyle = .light }
         step(8.9) {
             guard navigation.viewControllers.count == 3 else { note("detail", failure: true); return }
-            window.overrideUserInterfaceStyle = .light
             navigation.popViewController(animated: true)
         }
         step(10.2) {
@@ -124,10 +125,11 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             call.connectedAt = Date(timeIntervalSinceNow: -44)
             let screen = AvaCallScreen(client: client, call: call)
             screen.modalPresentationStyle = .fullScreen
-            navigation.present(screen, animated: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { screen.ended("Звонок завершён") }
+            navigation.present(screen, animated: true, completion: {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { screen.ended("Звонок завершён") }
+            })
         }
-        step(14.2) {
+        step(14.5) {
             guard navigation.topViewController is AvaRecordList, navigation.presentedViewController == nil else {
                 note("return to archive", failure: true); return
             }
@@ -162,10 +164,10 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
                 note("chat rules", failure: true)
                 return
             }
-            window.overrideUserInterfaceStyle = .dark
             navigation.popToRootViewController(animated: true)
         }
-        step(25.1) { enter(panel, 2, 0, "ghost") }
+        step(24.65) { window.overrideUserInterfaceStyle = .dark }
+        step(25.4) { enter(panel, 2, 0, "ghost") }
         step(26.4) {
             guard navigation.topViewController?.title == "Режим призрака" else { note("ghost page", failure: true); return }
             navigation.popViewController(animated: true)
@@ -178,7 +180,44 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             media.tableView.scrollToRow(at: IndexPath(row: 2, section: 3), at: .bottom, animated: true)
         }
         step(30.0) { navigation.popToRootViewController(animated: true) }
-        step(31.3) {
+        step(31.3) { enter(panel, 1, 0, "archive again") }
+        step(32.6) {
+            guard let list = navigation.topViewController as? AvaRecordList,
+                  let toggle = list.tableView.tableHeaderView?.subviews.compactMap({ $0 as? UISegmentedControl }).first,
+                  toggle.numberOfSegments == 4, toggle.titleForSegment(at: 2) == "1 раз" else {
+                note("once segment missing", failure: true); return
+            }
+            toggle.selectedSegmentIndex = 2
+            toggle.sendActions(for: .valueChanged)
+        }
+        step(33.9) {
+            guard let list = navigation.topViewController as? AvaRecordList,
+                  list.tableView.numberOfRows(inSection: 0) == 1 else {
+                note("missing kept original", failure: true); return
+            }
+            enter(list, 0, 0, "original after receipt")
+        }
+        step(35.3) {
+            guard let detail = navigation.topViewController as? AvaRecordDetail,
+                  let footer = detail.tableView(detail.tableView, titleForFooterInSection: 0),
+                  footer.contains("копия в AvaGram"),
+                  let download = detail.navigationItem.rightBarButtonItems?.last,
+                  download.accessibilityLabel == "Сохранить вложение",
+                  let action = download.action, let target = download.target,
+                  UIApplication.shared.sendAction(action, to: target, from: download, for: nil) else {
+                note("export original after receipt", failure: true); return
+            }
+        }
+        step(36.7) {
+            guard let sheet = navigation.presentedViewController as? UIAlertController,
+                  sheet.actions.compactMap({ $0.title }) == ["Сохранить в «Фото»", "Сохранить в «Файлы»", "Поделиться…", "Отмена"] else {
+                note("unexpected actions after receipt", failure: true); return
+            }
+            note("kept photo can be exported")
+            sheet.dismiss(animated: true)
+        }
+        step(38.1) { navigation.popToRootViewController(animated: true) }
+        step(39.6) {
             func finish(attempt: Int) {
                 if navigation.presentedViewController != nil && attempt < 16 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finish(attempt: attempt + 1) }

@@ -1,0 +1,15 @@
+AvaGram/Local/
+AvaGram/.work/
+AvaGram/RTC/LiveKitWebRTC.xcframework/
+**/__pycache__/
+*.ipa
+*.cms
+*.key
+*.p8
+*.pem
+*.p12
+*.mobileprovision
+.env
+.env.*
+avagram-build.json
+.DS_Store

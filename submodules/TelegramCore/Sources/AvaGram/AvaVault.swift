@@ -10,6 +10,33 @@ public struct AvaMessageKey: Codable, Hashable, Sendable {
     var raw: String { "\(peer)/\(namespace)/\(number)" }
 }
 
+/// Suppress repeated lookups caused by cell reuse without losing a second
+/// edit, a change of network, or a retry after the first lookup was offline.
+struct AvaEmojiRequests {
+    private struct Entry {
+        let version: Data
+        let date: Date
+        let network: Bool
+    }
+    private var entries: [AvaMessageKey: Entry] = [:]
+    static let capacity = 192
+
+    mutating func begin(_ key: AvaMessageKey, version: Data, network: Bool, now: Date = Date()) -> Bool {
+        if let prior = entries[key], prior.version == version, prior.network == network,
+           (0.0 ..< 30.0).contains(now.timeIntervalSince(prior.date)) { return false }
+        if entries.count >= Self.capacity, entries[key] == nil,
+           let oldest = entries.min(by: { $0.value.date < $1.value.date }) {
+            entries.removeValue(forKey: oldest.key)
+        }
+        entries[key] = Entry(version: version, date: now, network: network)
+        return true
+    }
+
+    mutating func forget(_ key: AvaMessageKey) { entries[key] = nil }
+    mutating func removeAll() { entries.removeAll() }
+    var keys: [AvaMessageKey] { Array(entries.keys) }
+}
+
 public struct AvaAttachment: Codable, Equatable, Sendable {
     public let resource: String
     public let name: String
@@ -101,6 +128,22 @@ public struct AvaRecord: Codable, Equatable, Sendable {
     public var latest: AvaRevision { versions[versions.count - 1] }
     public var statusDate: Date { removedAt ?? capturedAt }
     public var isEdited: Bool { versions.count > 1 }
+
+    /// Carry forward only documents actually referenced by the replacement.
+    /// This also protects their bytes when edit history is switched off.
+    func reusableEmoji(_ ids: Set<Int64>) -> [AvaAttachment]? {
+        guard !ids.isEmpty else { return nil }
+        var missing = ids
+        var result: [AvaAttachment] = []
+        for revision in versions.reversed() {
+            for file in revision.emojiFiles ?? [] {
+                guard let id = file.emojiFileId, missing.remove(id) != nil else { continue }
+                result.append(file)
+            }
+            if missing.isEmpty { break }
+        }
+        return result.isEmpty ? nil : result
+    }
 
     /// The same media can appear in more than one text edit. It is stored only once.
     var resources: [String: Int64] {
