@@ -16,7 +16,7 @@ if harness.exists():
     sys.exit("Already prepared")
 shutil.copyfile("AvaGram/Tests/SimulatorChat.swift", harness)
 def patch(filename, anchor, updated):
-    file = ui / filename
+    file = (core.parent / filename) if filename.startswith("TelegramEngine/") else (ui / filename)
     text = file.read_text()
     if text.count(anchor) != 1:
         sys.exit("Review the Telegram launch hook in " + filename)
@@ -46,7 +46,7 @@ patch("AppDelegate.swift", anchor, anchor + """
                                     return ids
                                 }) {
                                     AvaSimulatorChat.mark("before")
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    AvaSimulatorChat.waitForCapture("before") {
                                         AvaSimulatorChat.deleteAndVerify(account: account, archive: archive)
                                         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
                                             var count = 0
@@ -63,40 +63,9 @@ patch("AppDelegate.swift", anchor, anchor + """
                                             if validAlpha && count > 0 && ordinary > 0 { AvaSimulatorChat.mark("opacity-verified") }
                                             AvaSimulatorChat.mark("visible-" + String(count))
                                             AvaSimulatorChat.mark("after")
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) {
-                                                for chat in self.chatsOnScreen() where chat.chatLocation.peerId == AvaSimulatorChat.partner {
-                                                    var voice: EngineRawMessage?
-                                                    chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
-                                                        if let message = item.item?.message, message.avaDeleted?.record?.key.number == 4 {
-                                                            voice = message
-                                                        }
-                                                    }
-                                                    if let voice, chat.controllerInteraction?.openMessage(voice, .init(mode: .default)) == true {
-                                                        AvaSimulatorChat.mark("voice-open")
-                                                        let manager = chat.context.sharedContext.mediaManager
-                                                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                                                            let _ = (manager.globalMediaPlayerState |> take(1) |> deliverOnMainQueue).startStandalone(next: { value in
-                                                                if let (_, player, type) = value, case .voice = type, case let .state(state) = player,
-                                                                   state.status.timestamp > 0.1 {
-                                                                    AvaSimulatorChat.mark("voice-playing")
-                                                                }
-                                                                manager.setPlaylist(nil, type: .voice, control: .playback(.pause))
-                                                            })
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 10.5) {
-                                                for chat in self.chatsOnScreen() where chat.chatLocation.peerId == AvaSimulatorChat.partner {
-                                                    var photo: EngineRawMessage?
-                                                    chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
-                                                        if let message = item.item?.message, message.avaDeleted?.record?.key.number == 5 {
-                                                            photo = message
-                                                        }
-                                                    }
-                                                    if let photo, chat.controllerInteraction?.openMessage(photo, .init(mode: .default)) == true {
-                                                        AvaSimulatorChat.mark("gallery")
-                                                    }
+                                            AvaSimulatorChat.waitForCapture("dark") {
+                                                if let chat = self.chatsOnScreen().first(where: { $0.chatLocation.peerId == AvaSimulatorChat.partner }) {
+                                                    self.avaCheckMediaAndCalls(chat)
                                                 }
                                             }
                                         }
@@ -131,3 +100,161 @@ patch("ChatHistoryListNode.swift", anchor, anchor + """
                     let deleted = String(avaDeletedMessages.count)
                     AvaSimulatorChat.mark("projected-" + count + "-" + deleted)
                 }""")
+
+# Inspect the actual operation before its background worker can consume it.
+# The offline fixture has no Telegram session or usable network endpoint.
+anchor = "addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id])"
+patch("TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift", anchor, anchor + """
+                            if message.id.peerId == AvaSimulatorChat.photoPeer {
+                                var matching = 0
+                                transaction.operationLogEnumerateEntries(peerId: message.id.peerId, tag: OperationLogTags.SynchronizeConsumeMessageContents) { entry in
+                                    if let receipt = entry.contents as? SynchronizeConsumeMessageContentsOperation,
+                                       receipt.messageIds.contains(message.id) { matching += 1 }
+                                    return true
+                                }
+                                if matching == 1 { transaction.afterCommit { AvaSimulatorChat.mark("receipt-committed") } }
+                            }""")
+
+# Stop at the transport boundary. No socket, system call, camera or microphone.
+anchor = "    func connect() {"
+patch("AvaGram/AvaCallClient.swift", anchor, anchor + """
+        if CommandLine.arguments.contains("--ui-test") { return }""")
+anchor = "guard let device, let peer = device.contacts[binding] else { return false }"
+patch("AvaGram/AvaCallClient.swift", anchor, anchor + """
+        if CommandLine.arguments.contains("--ui-test") {
+            AvaSimulatorChat.mark(video ? "private-video-route" : "private-voice-route")
+            return true
+        }""")
+with (ui / "AvaGram/AvaRingback.swift").open("a") as out:
+    out.write("""
+extension AvaRingback {
+    var qaPlaying: Bool { player?.isPlaying == true && (player?.currentTime ?? 0) > 0.05 }
+    var qaReleased: Bool { player == nil }
+}
+""")
+with (ui / "AvaGram/AvaCallClient.swift").open("a") as out:
+    out.write("""
+extension AvaCallClient {
+    func qaBind(_ binding: String?) {
+        guard let binding else { self.device = nil; return }
+        var alice = AvaWire.Device(id: "qa-alice")
+        alice.contacts[binding] = try! AvaWire.Device(id: "qa-bob").contact
+        self.device = alice
+    }
+
+    func qaProgress(_ binding: String, finished: @escaping () -> Void) {
+        guard let peer = device?.contacts[binding], live == nil else { return }
+        let call = Call(uuid: UUID(), peer: peer, video: false, caller: true, code: "0000 0000")
+        call.usingSystem = true
+        call.requested = true
+        live = call
+        updateRingback()
+        let silent = call.ringback.qaReleased
+        systemAudio = true
+        updateRingback()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+            let played = call.ringback.qaPlaying
+            call.connectedAt = Date()
+            self.updateRingback()
+            self.live = nil
+            self.systemAudio = false
+            if silent && played && call.ringback.qaReleased { AvaSimulatorChat.mark("ringback-verified") }
+            finished()
+        }
+    }
+}
+""")
+
+with (ui / "AppDelegate.swift").open("a") as out:
+    out.write("""
+extension AppDelegate {
+    private func avaCheckMediaAndCalls(_ chat: ChatControllerImpl) {
+        let manager = chat.context.sharedContext.mediaManager
+        var voice: EngineRawMessage?
+        chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
+            if let message = item.item?.message, message.avaDeleted?.record?.key.number == 4 { voice = message }
+        }
+        if let voice, chat.controllerInteraction?.openMessage(voice, .init(mode: .default)) == true {
+            AvaSimulatorChat.mark("voice-open")
+        }
+        func inspect(_ attempts: Int) {
+            let _ = (manager.globalMediaPlayerState |> take(1) |> deliverOnMainQueue).startStandalone(next: { value in
+                var playing = false
+                if let (_, player, type) = value, case .voice = type, case let .state(state) = player {
+                    let status = state.status
+                    if case .playing = status.status, status.duration > 0, status.soundEnabled {
+                        // Telegram extrapolates from this clock between engine updates.
+                        let elapsed = status.generationTimestamp > 0 ? max(0, CACurrentMediaTime() - status.generationTimestamp) : 0
+                        let progress = status.timestamp + elapsed * status.baseRate
+                        playing = progress > 0.5 && progress <= status.duration + 0.5
+                        if status.timestamp > 0.1 { AvaSimulatorChat.mark("voice-engine-time") }
+                    }
+                }
+                if !playing && attempts > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { inspect(attempts - 1) }
+                    return
+                }
+                if playing { AvaSimulatorChat.mark("voice-playing") }
+                AvaSimulatorChat.mark("voice-check")
+                AvaSimulatorChat.waitForCapture("voice") {
+                    manager.setPlaylist(nil, type: .voice, control: .playback(.pause))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.avaCheckRouting(chat) }
+                }
+            })
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { inspect(30) }
+    }
+
+    private func avaCheckRouting(_ chat: ChatControllerImpl) {
+        let peer = AvaSimulatorChat.partner
+        let account = chat.context.account.id.int64
+        let binding = AvaCallClient.binding(account: account, peer: peer.toInt64())
+        let client = AvaCallClient.shared
+        let unpaired = !chat.context.hasAvaCallContact(peerId: peer)
+        client.qaBind(binding)
+        if unpaired && chat.context.hasAvaCallContact(peerId: peer) &&
+            !chat.context.hasAvaCallContact(peerId: AvaSimulatorChat.photoPeer) &&
+            client.contact(for: AvaCallClient.binding(account: account &+ 1, peer: peer.toInt64())) == nil {
+            AvaSimulatorChat.mark("pair-isolation")
+        }
+        if let cache = chat.contentData?.state.peerView?.cachedData as? CachedUserData,
+           cache.callsPrivate && !cache.voiceCallsAvailable && !cache.videoCallsAvailable {
+            AvaSimulatorChat.mark("telegram-calls-disabled")
+        }
+        client.qaProgress(binding) {
+            chat.controllerInteraction?.callPeer(peer, false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                chat.controllerInteraction?.callPeer(peer, true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                self.avaCheckProfile(chat, paired: true)
+            }
+        }
+    }
+
+    private func avaCheckProfile(_ chat: ChatControllerImpl, paired: Bool) {
+        let name = paired ? "paired" : "unpaired"
+        chat.navigationButtonAction(.openChatInfo(expandAvatar: false, section: nil))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+            AvaSimulatorChat.mark(name)
+            AvaSimulatorChat.waitForCapture(name) {
+                _ = chat.navigationController?.popToViewController(chat, animated: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    if paired {
+                        AvaCallClient.shared.qaBind(nil)
+                        self.avaCheckProfile(chat, paired: false)
+                    } else {
+                        var photo: EngineRawMessage?
+                        chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
+                            if let message = item.item?.message, message.avaDeleted?.record?.key.number == 5 { photo = message }
+                        }
+                        if let photo, chat.controllerInteraction?.openMessage(photo, .init(mode: .default)) == true {
+                            AvaSimulatorChat.mark("gallery")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+""")

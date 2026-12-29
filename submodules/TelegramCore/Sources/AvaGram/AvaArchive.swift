@@ -46,6 +46,7 @@ public final class AvaArchive: AvaArchiveAccess {
     private let box: MediaBox
     private weak var account: Account?
     private let observer = MetaDisposable()
+    private let committedPages = ValuePipe<(PeerId, [AvaRecord])>()
     private let networkObserver = MetaDisposable()
     private let exportQueue = DispatchQueue(label: "AvaGram.manualExport", qos: .userInitiated)
     private let exportGeneration = Atomic<UInt64>(value: 0)
@@ -858,31 +859,64 @@ public final class AvaArchive: AvaArchiveAccess {
         }
     }
 
-    /// A separate stream prevents a race between Postbox removing a row and the vault
-    /// committing its final version. It never writes the projected messages to Postbox.
+    /// Postbox publishes the live view just before the transaction commits.
+    /// A subsequent read is an ordering point: the observer has already enqueued
+    /// the preimages on our serial queue. Publish their replacements before the
+    /// matching live view. A locked store or slow disk must never block the UI.
+    public func afterHistoryCommit(peer: PeerId) -> Signal<Void, NoError> {
+        guard let account, options.enabled, options.showDeleted, options.chats[peer.toInt64()] != false else {
+            return .single(())
+        }
+        let ordered = account.postbox.transaction { _ -> Void in }
+        |> mapToSignal { [weak self] _ -> Signal<Void, NoError> in
+            guard let self else { return .single(()) }
+            return Signal { [weak self] subscriber in
+                guard let self else {
+                    subscriber.putNext(())
+                    subscriber.putCompletion()
+                    return EmptyDisposable
+                }
+                self.queue.async {
+                    self.committedPages.putNext((peer, self.deletedSnapshot(peer: peer)))
+                    subscriber.putNext(())
+                    subscriber.putCompletion()
+                }
+                return EmptyDisposable
+            }
+        }
+        return ordered |> deliverOnMainQueue |> timeout(0.35, queue: .mainQueue(), alternate: .single(()))
+    }
+
+    private func deletedSnapshot(peer: PeerId) -> [AvaRecord] {
+        let options = self.options
+        guard options.enabled, options.showDeleted, options.chats[peer.toInt64()] != false,
+              FileManager.default.fileExists(atPath: self.root.path), let storage = try? self.vault() else { return [] }
+        try? self.trim(storage)
+        return storage.deleted(peer: peer.toInt64(), options: options)
+    }
+
+    /// The projected messages never go back to Postbox.
     public func deletedHistory(peer: PeerId) -> Signal<[AvaRecord], NoError> {
         return Signal<[AvaRecord], NoError> { [weak self] subscriber in
             subscriber.putNext([])
             guard let self else { return EmptyDisposable }
             let refresh: () -> Void = { [weak self] in
                 self?.queue.async { [weak self] in
-                    guard let self, self.options.enabled, self.options.showDeleted, self.options.chats[peer.toInt64()] != false,
-                          FileManager.default.fileExists(atPath: self.root.path),
-                          let storage = try? self.vault() else {
-                        subscriber.putNext([])
-                        return
-                    }
-                    try? self.trim(storage)
-                    let rows = storage.deleted(peer: peer.toInt64(), options: self.options)
-                    subscriber.putNext(rows)
+                    subscriber.putNext(self?.deletedSnapshot(peer: peer) ?? [])
                 }
             }
             let center = NotificationCenter.default
             let token = center.addObserver(forName: .avaArchiveChanged, object: nil, queue: nil) { [weak self] note in
                 if let self, note.object as? AvaArchive === self { refresh() }
             }
+            let commits = self.committedPages.signal().start(next: { changed, rows in
+                if changed == peer { subscriber.putNext(rows) }
+            })
             refresh()
-            return ActionDisposable { center.removeObserver(token) }
+            return ActionDisposable {
+                commits.dispose()
+                center.removeObserver(token)
+            }
         } |> distinctUntilChanged
     }
 

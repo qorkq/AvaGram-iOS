@@ -51,31 +51,53 @@ xcrun simctl io "$device" recordVideo --codec=h264 --force "$output/preview.mp4"
 record=$!
 for i in {1..100}; do if grep -q 'Recording started' "$work/record.log"; then break; fi; sleep 0.1; done
 cat "$work/record.log"
-xcrun simctl launch "$device" "$bundle" --ui-test -AppleLanguages '(ru)' -AppleLocale ru_RU
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
-for i in {1..120}; do
-  if test -f "$data/Documents/qa-before" && ! test -s "$output/before.png"; then
-    xcrun simctl io "$device" screenshot "$output/before.png"
+xcrun simctl launch "$device" "$bundle" --ui-test -AppleLanguages '(ru)' -AppleLocale ru_RU
+wait_for_qa_phase() {
+  local phase=$1
+  for i in {1..300}; do
+    if test -f "$data/Documents/qa-$phase"; then return 0; fi
+    if compgen -G "$data/Documents/qa-timeout-*" >/dev/null; then break; fi
+    sleep 0.25
+  done
+  echo "Timed out waiting for $phase"
+  return 1
+}
+capture_qa_phase() {
+  local name=$1
+  xcrun simctl io "$device" screenshot "$output/$name.png" || return 1
+  test -s "$output/$name.png" || return 1
+  touch "$data/Documents/captured-$name"
+}
+if wait_for_qa_phase before && capture_qa_phase before && wait_for_qa_phase after; then
+  capture_qa_phase after
+  xcrun simctl ui "$device" appearance dark
+  sleep 3
+  capture_qa_phase dark
+  if wait_for_qa_phase voice-check; then capture_qa_phase voice; fi
+  if wait_for_qa_phase paired; then
+    sleep 1
+    xcrun simctl io "$device" screenshot "$output/paired-dark.png"
+    xcrun simctl ui "$device" appearance light
+    sleep 3
+    capture_qa_phase paired
   fi
-  if test -f "$data/Documents/qa-after" || compgen -G "$data/Documents/qa-timeout-*" >/dev/null; then break; fi
-  sleep 0.5
-done
-xcrun simctl io "$device" screenshot "$output/after.png"
-xcrun simctl ui "$device" appearance dark
-sleep 3
-xcrun simctl io "$device" screenshot "$output/dark.png"
-if test -f "$data/Documents/qa-after"; then
-  sleep 4
-  xcrun simctl io "$device" screenshot "$output/voice.png"
-  sleep 6
-  xcrun simctl io "$device" screenshot "$output/gallery.png"
+  if wait_for_qa_phase unpaired; then capture_qa_phase unpaired; fi
+  if wait_for_qa_phase gallery; then sleep 3; capture_qa_phase gallery; fi
+else
+  xcrun simctl io "$device" screenshot "$output/timeout.png"
 fi
 kill -INT "$record" 2>/dev/null || true
 wait "$record" || true
 record=
 find "$data/Documents" -maxdepth 1 -name 'qa-*' -exec basename {} \; | sort > "$output/phases.log"
 cat "$output/phases.log"
-if ! grep -Eq '^qa-visible-[34]$' "$output/phases.log" || ! test -f "$data/Documents/qa-verified" || \
+failed=0
+for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified paired unpaired; do
+  if ! test -f "$data/Documents/qa-$phase"; then echo "Missing $phase"; failed=1; fi
+done
+if grep -Eq '^qa-(projected-3-0|capture-timeout-.*)$' "$output/phases.log"; then failed=1; fi
+if test "$failed" -ne 0 || ! grep -Eq '^qa-visible-[34]$' "$output/phases.log" || ! test -f "$data/Documents/qa-verified" || \
    ! test -f "$data/Documents/qa-photo-verified" || ! test -f "$data/Documents/qa-emoji-verified" || ! test -f "$data/Documents/qa-communities-verified" || ! test -f "$data/Documents/qa-opacity-verified" || \
    ! test -f "$data/Documents/qa-voice-playing" || ! test -f "$data/Documents/qa-gallery"; then
   xcrun simctl spawn "$device" log show --last 90s --style compact --predicate 'process == "Telegram" AND (messageType == error OR messageType == fault)' 2>/dev/null \
@@ -98,4 +120,4 @@ PY
   exit 1
 fi
 test -s "$output/preview.mp4" && test -s "$output/before.png" && test -s "$output/after.png"
-echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice and document"
+echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice, document, AvaCall pairing and outgoing ringback"

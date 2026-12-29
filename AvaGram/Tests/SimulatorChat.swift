@@ -10,6 +10,7 @@ import SwiftSignalKit
 public enum AvaSimulatorChat {
     private static let me = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000101))
     public static let partner = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000102))
+    public static let photoPeer = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000103))
     private static let removedNumbers: [Int32] = [2, 4, 5, 6]
     private static let emojiId: Int64 = 700000042
     private static let caption = "Этот снимок покажут на выставке 🌟 🌟"
@@ -23,6 +24,20 @@ public enum AvaSimulatorChat {
         try? FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try? Data(phase.utf8).write(to: documents.appendingPathComponent("qa-" + phase), options: .atomic)
         print("AvaGram test reached " + phase)
+    }
+
+    /// Do not let a slow simctl process photograph the next screen. The
+    /// recorder acknowledges every screenshot in this temporary container.
+    public static func waitForCapture(_ name: String, attempts: Int = 500, perform: @escaping () -> Void) {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        if FileManager.default.fileExists(atPath: documents.appendingPathComponent("captured-" + name).path) {
+            perform()
+        } else if attempts == 0 {
+            mark("capture-timeout-" + name)
+            perform()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { waitForCapture(name, attempts: attempts - 1, perform: perform) }
+        }
     }
 
     private static func user(_ id: PeerId, _ first: String, _ last: String) -> TelegramUser {
@@ -67,7 +82,8 @@ public enum AvaSimulatorChat {
                         // BusinessIntro.unknown. Telegram intentionally holds the entire
                         // initial history until it knows whether a greeting is needed.
                         tx.updatePeerCachedData(peerIds: [me, partner], update: { _, _ in
-                            CachedUserData().withUpdatedBusinessIntro(nil)
+                            CachedUserData().withUpdatedBusinessIntro(nil).withUpdatedVoiceCallsAvailable(false)
+                                .withUpdatedVideoCallsAvailable(false).withUpdatedCallsPrivate(true)
                         })
                         // Give the root chat list a complete local result, even if the simulator is offline.
                         let first = StoreMessage(id: messageId(1), customStableId: nil, globallyUniqueId: nil, groupingKey: nil,
@@ -239,7 +255,7 @@ public enum AvaSimulatorChat {
     /// Use an isolated, offline peer and the same Postbox consumption operation
     /// as the app. No receipt is ever transmitted to a real Telegram account.
     private static func verifyPhotoState(account: Account, archive: AvaArchive, image: TelegramMediaImage, bytes: Data) {
-        let peer = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000103))
+        let peer = photoPeer
         let id = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 45)
         let stamp = Int32(Date().timeIntervalSince1970)
         var options = archive.options
@@ -285,10 +301,15 @@ public enum AvaSimulatorChat {
                         archive.burnPhoto(message, cache: nil) { success in
                             guard success else { mark("photo-report-failed"); return }
                             let _ = (account.postbox.transaction { tx -> Bool in
-                                guard let actual = tx.getMessage(id) else { return true }
+                                guard let actual = tx.getMessage(id) else { return false }
                                 let consumed = actual.attributes.contains(where: { ($0 as? ConsumableContentMessageAttribute)?.consumed == true })
+                                // Once the timer fires, ManagedAutoremoveMessageOperations replaces
+                                // the image with an expired marker and removes the timer itself.
+                                let expired = actual.media.contains { $0 is TelegramMediaExpiredContent }
+                                let started = (actual.autoclearAttribute?.countdownBeginTime ?? 0) > 0
+                                let separateTimer = actual.autoremoveAttribute?.timeout == 86400 && actual.autoremoveAttribute?.countdownBeginTime == stamp
                                 tx.deleteMessages([id], forEachMedia: nil)
-                                return consumed && (actual.autoclearAttribute?.countdownBeginTime ?? 0) > 0
+                                return consumed && (started || expired) && separateTimer
                             } |> deliverOnMainQueue).start(next: { queued in
                                 guard queued else { mark("photo-missing-receipt"); return }
                                 export("after") {

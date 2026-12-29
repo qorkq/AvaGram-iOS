@@ -639,6 +639,18 @@ final class AvaVault {
 /// A read-only view over the active chat page. Compare the original index, including
 /// the message number, so multiple items sent in the same second stay in order.
 public enum AvaTimeline {
+    /// Compare successive pages only. A hole fill, location change or an initial
+    /// load must never wait for the account's history observer.
+    public struct VisiblePage {
+        private var previous: Set<Int32>?
+        public init() {}
+        public mutating func update(_ ids: Set<Int32>?, sameLocation: Bool) -> Bool {
+            defer { previous = ids }
+            guard sameLocation, let previous, let ids else { return false }
+            return !previous.isSubset(of: ids)
+        }
+    }
+
     public struct Position: Comparable, Sendable {
         public let time: Int32
         public let number: Int32

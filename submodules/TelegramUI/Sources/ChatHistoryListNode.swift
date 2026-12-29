@@ -2138,6 +2138,29 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
            peerId.namespace != Namespaces.Peer.SecretChat, mode == .bubbles, tag == nil, avaRegularSubject,
            let archive = (context as? AccountContextImpl)?.avaArchive {
             avaHistory = archive.deletedHistory(peer: peerId)
+            // Filtering a removal and then reinserting its archive row in a second
+            // layout makes the rows above it jump. Join the two changes off the UI
+            // thread. Serialize consecutive edits instead of dropping a pending page.
+            typealias AvaUpdate = (ChatHistoryViewUpdate, Int, ChatHistoryLocationInput?, ClosedRange<Int32>?, Set<MessageId>)
+            var avaPage = AvaTimeline.VisiblePage()
+            var avaPreviousLocation: ChatHistoryLocationInput?
+            historyViewUpdate = historyViewUpdate
+            |> deliverOnMainQueue
+            |> mapToQueue { update -> Signal<AvaUpdate, NoError> in
+                let unchanged = avaPreviousLocation == update.2
+                avaPreviousLocation = update.2
+                guard case let .HistoryView(view, type, _, _, _, _, _) = update.0, !view.isLoading else {
+                    _ = avaPage.update(nil, sameLocation: false)
+                    return .single(update)
+                }
+                let ids = Set(view.entries.compactMap { item -> Int32? in
+                    let id = item.message.id
+                    return id.peerId == peerId && id.namespace == Namespaces.Message.Cloud ? id.id : nil
+                })
+                let lostRows = avaPage.update(ids, sameLocation: unchanged)
+                guard lostRows, case .Generic(.Generic) = type else { return .single(update) }
+                return archive.afterHistoryCommit(peer: peerId) |> map { _ in update }
+            }
         } else {
             avaHistory = .single([])
         }
