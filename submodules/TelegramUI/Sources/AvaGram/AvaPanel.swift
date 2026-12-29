@@ -30,7 +30,7 @@ final class AvaPanel: UITableViewController {
         var name: String?
     }
     private enum Item {
-        case connect, myLink, alerts, pair, voice, video, unpair, archive, archiveAll, enabled, chat, inline
+        case connect, server, myLink, alerts, pair, voice, video, unpair, archive, archiveAll, enabled, chat, inline
         case rules, chatRules, exceptions, privacy, ghost, lock, lifetime, capacity, clear
     }
     private struct Section {
@@ -178,6 +178,7 @@ final class AvaPanel: UITableViewController {
                 callFooter = "Удерживайте аватар в личной переписке, откройте AvaGram и добавьте ссылку собеседника."
             }
         }
+        if chat == nil { callRows.append(.server) }
         let availability: String
         if calls.localContact == nil || calls.pushAvailable { availability = "" }
         else if calls.alertsEnabled { availability = " Если приложение закрыто, откройте его по уведомлению AvaCall." }
@@ -231,6 +232,7 @@ final class AvaPanel: UITableViewController {
         }
         switch item {
         case .connect: set(loading ? "Подключение…" : "Подключить устройство", "key.fill", AvaWire.host)
+        case .server: set("Сервер AvaCall", "network", AvaWire.host)
         case .alerts: set("Входящие при закрытом приложении", "bell.badge.fill", calls.alertsEnabled ? "Уведомления подключены" : "Через значок AvaCall на экране «Домой»")
         case .myLink: set("Скопировать мою ссылку", "link", calls.localContact?.id)
         case .pair: set("Добавить собеседника", "person.badge.plus")
@@ -286,7 +288,7 @@ final class AvaPanel: UITableViewController {
     }
 
     private func configureAlerts() {
-        let instructions = "Откройте страницу в Safari и добавьте её на экран «Домой». Вернитесь сюда, скопируйте код и вставьте его в приложение со значка AvaCall. При звонке нажмите уведомление, затем «Открыть AvaGram»."
+        let instructions = "Откройте страницу в Safari и добавьте её на экран «Домой». Вернитесь сюда, скопируйте код и вставьте его в приложение со значка AvaCall. При звонке нажмите уведомление. Если iOS попросит подтверждение, выберите «Открыть AvaGram»."
         let alert = UIAlertController(title: "Входящие AvaCall", message: instructions, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Открыть страницу", style: .default) { _ in
             if let url = URL(string: AvaWire.base + "/ring/") { UIApplication.shared.open(url) }
@@ -359,7 +361,8 @@ final class AvaPanel: UITableViewController {
     }
 
     private func showFailure(_ error: Error) {
-        avaAlert("AvaCall", (error as? AvaCallClient.ConnectionError)?.errorDescription ?? "Не удалось записать данные в Связку ключей iPhone.")
+        avaAlert("AvaCall", (error as? AvaCallClient.ConnectionError)?.errorDescription
+                 ?? (error as? AvaCallTransport.Failure)?.errorDescription ?? "Не удалось записать данные в Связку ключей iPhone.")
     }
 
     private func choose(_ item: Item, source: UIView?) {
@@ -388,6 +391,7 @@ final class AvaPanel: UITableViewController {
         let item = sections[indexPath.section].rows[indexPath.row]
         switch item {
         case .connect: prompt(enrolling: true)
+        case .server: navigationController?.pushViewController(AvaCallServerController(), animated: true)
         case .alerts: configureAlerts()
         case .myLink:
             if let contact = calls.localContact {

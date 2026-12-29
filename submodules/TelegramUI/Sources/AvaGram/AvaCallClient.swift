@@ -41,6 +41,8 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     private var retries = 0
     private var started = false
     private var isEnrolling = false
+    private var isCheckingServer = false
+    private var verifiedConnection = false
     private var foreground = true
     private var systemAudio = false
     private(set) var online = false
@@ -91,12 +93,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     private override init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 15
-        self.session = URLSession(configuration: config)
+        self.session = AvaCallTransport.session
         super.init()
     }
 
@@ -118,6 +115,8 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
             if let data = try AvaDeviceSecrets.read(Self.deviceName) {
                 let restored = try JSONDecoder().decode(AvaWire.Device.self, from: data)
                 _ = try restored.contact
+                // A reinstall may clear preferences while retaining Keychain.
+                if let host = restored.serverHost { AvaWire.selectHost(host) }
                 device = restored
             }
         } catch { status = "Разблокируйте устройство для подключения" }
@@ -152,6 +151,8 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
 
     func contact(for binding: String) -> AvaWire.Contact? { device?.contacts[binding] }
     private func save(_ value: AvaWire.Device) throws {
+        var value = value
+        value.serverHost = AvaWire.host
         try AvaDeviceSecrets.write(JSONEncoder().encode(value), name: Self.deviceName, afterUnlock: true)
         device = value
         refresh()
@@ -179,8 +180,38 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         }
     }
 
+    @MainActor
+    func changeServer(to host: String) async throws {
+        guard AvaWire.validHost(host) else { throw AvaCallTransport.Failure.invalid }
+        guard !isEnrolling, !isCheckingServer, live == nil, alertRequest == nil else { throw AvaCallTransport.Failure.busy }
+        let previous = AvaWire.host
+        let expected = device
+        isCheckingServer = true
+        defer { isCheckingServer = false }
+        try await AvaCallTransport.check(host: host, device: expected)
+        try Task.checkCancellation()
+        // Incoming calls and edits to contacts can arrive while awaiting the probe.
+        guard foreground, live == nil, alertRequest == nil, device?.token == expected?.token, AvaWire.host == previous else {
+            throw AvaCallTransport.Failure.busy
+        }
+        guard host != previous else { connect(); return }
+        if var value = device {
+            value.serverHost = host
+            do {
+                try AvaDeviceSecrets.write(JSONEncoder().encode(value), name: Self.deviceName, afterUnlock: true)
+            } catch { throw AvaCallTransport.Failure.storage }
+            device = value
+        }
+        AvaWire.selectHost(host)
+        pushAvailable = false
+        alertsEnabled = false
+        retries = 0
+        disconnect()
+        connect()
+    }
+
     func enroll(_ raw: String, completion: @escaping (Result<Void, Error>) -> Void) {
-        guard !isEnrolling, device == nil, live == nil else { completion(.failure(ConnectionError.busy)); return }
+        guard !isEnrolling, !isCheckingServer, device == nil, live == nil else { completion(.failure(ConnectionError.busy)); return }
         guard let (id, invitation) = AvaWire.parse(raw, purpose: "invite") else { completion(.failure(ConnectionError.invalid)); return }
         do {
             let pending = try AvaDeviceSecrets.read(Self.pendingName).flatMap { try? JSONDecoder().decode(AvaWire.Device.self, from: $0) }
@@ -190,28 +221,33 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
                 candidate = AvaWire.Device(id: id)
                 try AvaDeviceSecrets.write(JSONEncoder().encode(candidate), name: Self.pendingName, afterUnlock: true)
             }
+            let host = AvaWire.host
             var request = URLRequest(url: AvaWire.enroll)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(["invite": id + "." + invitation, "token": candidate.token, "key": candidate.contact.key])
             isEnrolling = true
-            session.dataTask(with: request) { [weak self] data, response, _ in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.isEnrolling = false
-                    do {
-                        guard let http = response as? HTTPURLResponse, http.url == AvaWire.enroll else { throw ConnectionError.network }
-                        if http.statusCode == 403 { throw ConnectionError.expired }
-                        guard http.statusCode == 200, let data, let reply = try? JSONDecoder().decode([String: String].self, from: data), reply["id"] == id else {
-                            throw ConnectionError.network
-                        }
-                        try self.save(candidate)
-                        try? AvaDeviceSecrets.delete(Self.pendingName)
-                        self.connect()
-                        completion(.success(()))
-                    } catch { completion(.failure(error)) }
-                }
-            }.resume()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.isEnrolling = false }
+                do {
+                    try await AvaCallTransport.check(host: host, device: nil)
+                    guard self.device == nil, AvaWire.host == host else { throw ConnectionError.busy }
+                    let (data, response) = try await self.session.data(for: request)
+                    guard let http = response as? HTTPURLResponse, http.url == AvaWire.enroll, AvaWire.host == host else {
+                        throw ConnectionError.network
+                    }
+                    if http.statusCode == 403 { throw ConnectionError.expired }
+                    guard http.statusCode == 200, let reply = try? JSONDecoder().decode([String: String].self, from: data),
+                          reply["id"] == id, self.device == nil else { throw ConnectionError.network }
+                    try self.save(candidate)
+                    try? AvaDeviceSecrets.delete(Self.pendingName)
+                    self.connect()
+                    completion(.success(()))
+                } catch is URLError {
+                    completion(.failure(ConnectionError.network))
+                } catch { completion(.failure(error)) }
+            }
         } catch { completion(.failure(error)) }
     }
 
@@ -256,12 +292,28 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         guard let device, socket == nil, foreground || live != nil else { return }
         reconnect?.cancel()
         status = "Подключение…"
+        let host = AvaWire.host
         let task = session.webSocketTask(with: AvaWire.signaling)
         task.maximumMessageSize = 96 * 1024
         socket = task
         task.resume()
-        send(AvaWire.Packet(kind: "auth", token: device.id + "." + device.token))
-        listen(task)
+        Task { @MainActor [weak self, weak task] in
+            guard let task, let self, self.socket === task else { return }
+            do {
+                try await AvaCallTransport.prove(task, host: host)
+                guard self.socket === task, AvaWire.host == host, self.device?.token == device.token else { return }
+                self.verifiedConnection = true
+                self.send(AvaWire.Packet(kind: "auth", token: device.id + "." + device.token))
+                self.listen(task)
+            } catch {
+                guard self.socket === task else { return }
+                self.lost(task)
+                if let failure = error as? AvaCallTransport.Failure {
+                    self.status = failure.errorDescription ?? "Проверьте сервер"
+                    self.refresh()
+                }
+            }
+        }
         refresh()
         DispatchQueue.main.asyncAfter(deadline: .now() + 16) { [weak self, weak task] in
             if let self, let task, self.socket === task, !self.online { self.lost(task) }
@@ -272,6 +324,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         reconnect?.cancel()
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
+        verifiedConnection = false
         online = false
         alertsAvailable = false
         finishAlertRequest(false)
@@ -281,7 +334,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
 
     private func lost(_ task: URLSessionWebSocketTask) {
         guard task === socket else { return }
-        let revoked = task.closeCode == .policyViolation
+        let revoked = verifiedConnection && task.closeCode == .policyViolation
         disconnect()
         if live != nil { finish("Соединение прервано", tellPeer: false, reason: .failed) }
         if revoked {
@@ -317,7 +370,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     private func send(_ packet: AvaWire.Packet) {
-        guard let task = socket, let data = try? JSONEncoder().encode(packet), let text = String(data: data, encoding: .utf8) else { return }
+        guard verifiedConnection, let task = socket, let data = try? JSONEncoder().encode(packet), let text = String(data: data, encoding: .utf8) else { return }
         task.send(.string(text)) { [weak self, weak task] error in
             if error != nil { DispatchQueue.main.async { if let task { self?.lost(task) } } }
         }

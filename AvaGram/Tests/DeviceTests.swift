@@ -25,6 +25,7 @@ struct DeviceTests {
         for bad in ["localhost", ".example.org", "user@host.example", "other.example/path", "example.org:3478", "-test.example", "a..b", "foo.bar\n"] {
             precondition(!AvaWire.validHost(bad))
         }
+        try serverMigration()
         try wire()
         ringback()
         print("PASS • encrypted archive, media, versioning, retention and signed calls")
@@ -764,6 +765,58 @@ struct DeviceTests {
         }
         precondition(peaks.allSatisfy { (5_500 ... 5_900).contains($0) })
         print("PASS • outgoing progress only, 32 audio states, two soft pulses and seamless silent loop")
+    }
+
+    static func serverMigration() throws {
+        for raw in ["calls.new.example", " HTTPS://CALLS.New.Example/ ", "calls.new.example.:443/", "calls.new.example."] {
+            precondition(AvaWire.normalizedHost(raw) == "calls.new.example")
+        }
+        for bad in ["http://calls.new.example", "https://u@calls.new.example", "https://calls.new.example/path",
+                    "calls.new.example/#invite=secret", "calls.new.example?debug", "host:80", "host.test:444",
+                    "127.0.0.1", "localhost", "[::1]", "a..test", "xn--.net", "myhost.tеst", "a.23",
+                    "a.test\nx.org", "a.test//", "a.test\\@evil.net", String(repeating: "a", count: 64) + ".test"] {
+            precondition(AvaWire.normalizedHost(bad) == nil)
+        }
+        let current = AvaWire.host
+        let host = "voice2.example.org"
+        let oldRelays = AvaWire.allowedRelays
+        let prior = UserDefaults.standard.object(forKey: "AvaGram.AvaCall.server.v1")
+        defer {
+            if let prior { UserDefaults.standard.set(prior, forKey: "AvaGram.AvaCall.server.v1") }
+            else { UserDefaults.standard.removeObject(forKey: "AvaGram.AvaCall.server.v1") }
+        }
+        var device = AvaWire.Device(id: "qa-move")
+        let peer = try AvaWire.Device(id: "qa-partner").contact
+        device.contacts["1/2"] = peer
+        let legacy = try JSONEncoder().encode(device)
+        var restored = try JSONDecoder().decode(AvaWire.Device.self, from: legacy)
+        precondition(restored.serverHost == nil)
+        let previousLink = peer.link
+        AvaWire.selectHost("https://invalid/path")
+        precondition(AvaWire.host == current)
+        AvaWire.selectHost(host)
+        restored.serverHost = host
+        let copy = try JSONDecoder().decode(AvaWire.Device.self, from: JSONEncoder().encode(restored))
+        precondition(copy.serverHost == host && copy.contacts == device.contacts && copy.secret == device.secret && copy.token == device.token)
+        precondition(AvaWire.host == host && AvaWire.base == "https://" + host)
+        precondition(AvaWire.enroll.absoluteString == "https://" + host + "/v1/enroll")
+        precondition(AvaWire.signaling.absoluteString == "wss://" + host + "/v1/calls")
+        precondition(AvaWire.Contact(link: previousLink) == nil && AvaWire.Contact(link: peer.link) == peer)
+        precondition(peer.link.hasPrefix(AvaWire.base + "/#contact="))
+        precondition(AvaWire.allowedRelays.isDisjoint(with: oldRelays))
+        precondition(AvaWire.Relay(urls: Array(AvaWire.allowedRelays), username: "qa", credential: "qa").valid)
+        precondition(!AvaWire.Relay(urls: Array(oldRelays), username: "qa", credential: "qa").valid)
+        let key = Curve25519.Signing.PrivateKey()
+        let pin = key.publicKey.rawRepresentation
+        let nonce = AvaWire.challenge()
+        let signature = try key.signature(for: Data("AvaCall/server/1\n\(host)\n\(nonce)".utf8)).avaBase64
+        let proof = AvaWire.Packet(kind: "server", id: nonce, peer: host, signature: signature)
+        precondition(AvaWire.verifiedServer(proof, nonce: nonce, host: host, key: pin))
+        precondition(!AvaWire.verifiedServer(proof, nonce: nonce, host: host, key: nil))
+        precondition(!AvaWire.verifiedServer(proof, nonce: nonce, host: current, key: pin))
+        precondition(!AvaWire.verifiedServer(proof, nonce: AvaWire.challenge(), host: host, key: pin))
+        precondition(!AvaWire.verifiedServer(proof, nonce: nonce, host: host, key: Data(repeating: 3, count: 32)))
+        print("PASS • domain validation, key and contact continuity, signed server, HTTPS, WSS, links and both relays")
     }
 
     static func wire() throws {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline setup for the unsigned AvaGram iOS template. Never run this in CI."""
 import argparse
+import base64
 import getpass
 import hashlib
 import json
@@ -44,7 +45,7 @@ def digest(source):
     return check.hexdigest()
 
 
-def validate(api_id, api_hash, host):
+def validate(api_id, api_hash, host, server_key=None):
     require(isinstance(api_id, str) and re.fullmatch(r"[1-9][0-9]{0,9}", api_id)
             and 1 < int(api_id) < 2**31, "Проверьте API_ID приложения Telegram.")
     require(isinstance(api_hash, str) and re.fullmatch(r"[0-9A-Fa-f]{32}", api_hash)
@@ -52,7 +53,20 @@ def validate(api_id, api_hash, host):
     require(isinstance(host, str) and len(host) <= 253 and "." in host and
             all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split(".")),
             "Укажите только домен AvaCall без пути, схемы и порта.")
-    return {"AppId": int(api_id), "AppHash": api_hash, "CallHost": host}
+    result = {"AppId": int(api_id), "AppHash": api_hash, "CallHost": host}
+    if server_key is not None:
+        require(isinstance(server_key, str) and re.fullmatch(r"[a-zA-Z0-9_-]{43}", server_key)
+                and base64.urlsafe_b64encode(base64.urlsafe_b64decode(server_key + "=")).decode().rstrip("=") == server_key,
+                "Проверьте открытый ключ сервера AvaCall.")
+        result["CallServerKey"] = server_key
+    return result
+
+
+def server_key(folder):
+    path = folder / "avacall.pub"
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 48,
+            "Нужен файл avacall.pub с открытым ключом вашего сервера звонков.")
+    return path.read_text(encoding="ascii").strip()
 
 
 def ask():
@@ -157,7 +171,7 @@ def rewrite_ids(value, bundle):
 def personalize(source, checksum, directory, settings, bundle=LOCAL_BUNDLE):
     require(re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", bundle) and len(bundle) <= 155,
             "Некорректный идентификатор приложения.")
-    valid = validate(str(settings.get("AppId")), settings.get("AppHash"), settings.get("CallHost"))
+    valid = validate(str(settings.get("AppId")), settings.get("AppHash"), settings.get("CallHost"), settings.get("CallServerKey"))
     info = rewrite_ids(verify_template(source, checksum), bundle)
     info["AvaGramLocal"] = valid
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -226,6 +240,11 @@ def main():
         settings = read_config(args.keys) if (args.keys / "telegram.cms").exists() else ask()
         if args.call_host is not None:
             settings["CallHost"] = args.call_host
+        # Older templates have no server proof protocol. Keep their configuration unchanged.
+        with zipfile.ZipFile(source) as ipa:
+            if any(b"CallServerKey" in ipa.read(name) for name in ipa.namelist()
+                   if re.fullmatch(r"Payload/Telegram[.]app/Frameworks/TelegramUI(?:Framework)?[.]framework/TelegramUI(?:Framework)?", name)):
+                settings["CallServerKey"] = server_key(args.keys)
         result = personalize(source, sums, args.output, settings, args.bundle)
     print("Проверенный IPA для подписи:", result)
     print("SHA-256", digest(result))

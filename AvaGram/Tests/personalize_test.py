@@ -45,6 +45,21 @@ class SetupTests(unittest.TestCase):
                     z.writestr(extra, b"no")
         self.sums.write_text(app.digest(self.source) + "  " + app.TEMPLATE + "\n")
 
+    def test_deployment_key_only_in_local_ipa(self):
+        pin = "A" * 42 + "E"
+        with self.assertRaises(app.SetupError):
+            app.server_key(self.root)
+        (self.root / "avacall.pub").write_text(pin + "\n", encoding="ascii")
+        local = app.validate("412345", "a" * 32, "calls.example.org", app.server_key(self.root))
+        result = app.personalize(self.source, self.sums, self.root / "pinned", local)
+        with zipfile.ZipFile(result) as image:
+            self.assertEqual(plistlib.loads(image.read(app.INFO))["AvaGramLocal"]["CallServerKey"], pin)
+        with zipfile.ZipFile(self.source) as image:
+            self.assertNotIn("AvaGramLocal", plistlib.loads(image.read(app.INFO)))
+        for bad in ["", pin + "=", pin[:41], pin[:-1] + "!", 1]:
+            with self.assertRaises(app.SetupError):
+                app.validate("412345", "a" * 32, "calls.example.org", bad)
+
     def test_device(self):
         original = self.source.read_bytes()
         dest = self.root / "ready"

@@ -17,27 +17,72 @@ extension Data {
 }
 
 enum AvaWire {
-    static let host: String = {
+    static let defaultHost: String = {
         guard let local = Bundle.main.object(forInfoDictionaryKey: "AvaGramLocal") as? [String: Any],
               let domain = local["CallHost"] as? String, validHost(domain) else { return "calls.example.invalid" }
         return domain
     }()
 
+    static let serverKey: Data? = {
+        guard let local = Bundle.main.object(forInfoDictionaryKey: "AvaGramLocal") as? [String: Any],
+              let key = local["CallServerKey"] as? String, let data = Data(avaEncoded: key),
+              data.count == 32 else { return nil }
+        return data
+    }()
+
     static func validHost(_ domain: String) -> Bool {
         let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
-        return domain.utf8.count <= 253 && labels.count >= 2 && labels.allSatisfy {
+        guard domain.utf8.count <= 253, labels.count > 1, let tld = labels.last, tld.utf8.count >= 2,
+              tld.utf8.allSatisfy({ (97 ... 122).contains($0) }) || tld.hasPrefix("xn--") else { return false }
+        return labels.allSatisfy {
             (1 ... 63).contains($0.utf8.count) && !$0.hasPrefix("-") && !$0.hasSuffix("-") &&
             $0.utf8.allSatisfy { (97 ... 122).contains($0) || (48 ... 57).contains($0) || $0 == 45 }
         }
     }
 
-    static let base = "https://" + host
-    static let signaling = URL(string: "wss://" + host + "/v1/calls")!
-    static let enroll = URL(string: base + "/v1/enroll")!
-    static let allowedRelays: Set<String> = [
-        "turn:\(host):3478?transport=udp",
-        "turns:\(host):5349?transport=tcp"
-    ]
+    /// Accept a bare DNS name or a copied HTTPS root. Credentials, ports
+    /// other than HTTPS, deep links, IP literals and ambiguous URLs are rejected.
+    static func normalizedHost(_ text: String) -> String? {
+        var raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.utf8.count <= 270, raw.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        raw = raw.lowercased()
+        if raw.hasPrefix("https://") { raw.removeFirst(8) }
+        if raw.hasSuffix("/") { raw.removeLast() }
+        if raw.hasSuffix(":443") { raw.removeLast(4) }
+        if raw.hasSuffix(".") { raw.removeLast() }
+        return validHost(raw) ? raw : nil
+    }
+
+    // One AvaCall device serves all Telegram accounts on this iPhone.
+    // Recompute every URL after a switch, including the relay allowlist.
+    private static let preference = "AvaGram.AvaCall.server.v1"
+    static var host: String {
+        guard let value = UserDefaults.standard.string(forKey: preference), validHost(value) else { return defaultHost }
+        return value
+    }
+    static func selectHost(_ value: String) {
+        guard validHost(value) else { return }
+        UserDefaults.standard.set(value, forKey: preference)
+    }
+    static var base: String { "https://" + host }
+    static var signaling: URL { URL(string: "wss://" + host + "/v1/calls")! }
+    static var enroll: URL { URL(string: base + "/v1/enroll")! }
+    static var allowedRelays: Set<String> {
+        let current = host
+        return ["turn:\(current):3478?transport=udp", "turns:\(current):5349?transport=tcp"]
+    }
+
+    static func challenge() -> String {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).avaBase64 }
+    }
+
+    static func verifiedServer(_ packet: Packet, nonce: String, host: String, key: Data?) -> Bool {
+        guard packet.kind == "server", packet.id == nonce, packet.peer == host, validHost(host),
+              let key, let identity = try? Curve25519.Signing.PublicKey(rawRepresentation: key),
+              Data(avaEncoded: nonce)?.count == 32, let encoded = packet.signature,
+              let signature = Data(avaEncoded: encoded), signature.count == 64 else { return false }
+        return identity.isValidSignature(signature, for: Data("AvaCall/server/1\n\(host)\n\(nonce)".utf8))
+    }
 
     static func parse(_ raw: String, purpose: String) -> (String, String)? {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,6 +118,7 @@ enum AvaWire {
         let token: String
         let secret: Data
         var contacts: [String: Contact] = [:]
+        var serverHost: String?
 
         init(id: String) {
             self.id = id

@@ -69,7 +69,9 @@ with zipfile.ZipFile(src) as z, tempfile.TemporaryDirectory() as work:
         # user's host instead of the placeholder did not use this workflow.
         from personalize import validate
         assert isinstance(local, dict)
-        assert validate(str(local.get("AppId")), local.get("AppHash"), local.get("CallHost")) == local
+        assert validate(str(local.get("AppId")), local.get("AppHash"), local.get("CallHost"), local.get("CallServerKey")) == local
+        if b"CallServerKey" in raw:
+            assert local.get("CallServerKey"), "Missing AvaCall deployment public key"
         assert b"calls.example.invalid" in raw
         assert any(b"AvaGramLocal" in z.read(exe) and b"AppHash" in z.read(exe) for exe in executables), "Missing local app configuration"
     else:
