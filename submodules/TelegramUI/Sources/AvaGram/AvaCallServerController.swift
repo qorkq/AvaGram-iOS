@@ -72,7 +72,15 @@ final class AvaCallServerController: UITableViewController, UITextFieldDelegate 
         let hadFeedback = feedback != nil
         feedback = nil
         updateSubmit()
-        if hadFeedback { tableView.reloadSections(IndexSet(integer: 1), with: .none) }
+        guard hadFeedback else { return }
+        // UIKit can keep a snapshot of the old row during reloadSections,
+        // even with .none. Remove it before moving the guidance below it.
+        let path = IndexPath(row: 0, section: 1)
+        tableView.cellForRow(at: path)?.isHidden = true
+        UIView.performWithoutAnimation {
+            tableView.deleteRows(at: [path], with: .none)
+            tableView.layoutIfNeeded()
+        }
     }
 
     private func updateSubmit() {

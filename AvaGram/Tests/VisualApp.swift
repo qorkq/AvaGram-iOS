@@ -230,12 +230,24 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
                   editor.tableView.numberOfRows(inSection: section) > row else { return nil }
             return editor.tableView.cellForRow(at: IndexPath(row: row, section: section))
         }
-        func testAddress(_ value: String) {
+        func typeAddress(_ value: String, focus: Bool = false) {
             guard let field = serverRow(0, 0)?.contentView.subviews.compactMap({ $0 as? UITextField }).first else {
                 note("server field", failure: true); return
             }
+            if focus { field.becomeFirstResponder() }
             field.text = value
             field.sendActions(for: .editingChanged)
+            if let editor = navigation.topViewController as? AvaCallServerController {
+                if editor.tableView.numberOfRows(inSection: 1) != 0 ||
+                    editor.tableView.visibleCells.contains(where: {
+                        !$0.isHidden && ["AvaCall.hostError", "AvaCall.hostSuccess"].contains($0.accessibilityIdentifier ?? "")
+                    }) || (focus && !field.isFirstResponder) {
+                    note("stale server result or lost field focus", failure: true)
+                }
+            }
+        }
+        func testAddress(_ value: String) {
+            typeAddress(value)
             enter(navigation.topViewController as? AvaCallServerController, 0, 1, "verify server")
         }
         step(39.6) {
@@ -252,9 +264,10 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         step(42.3) {
             guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostError",
                   AvaWire.host == AvaWire.defaultHost else { note("invalid address", failure: true); return }
-            testAddress("other.example.org")
+            typeAddress("other.example.org", focus: true)
         }
-        step(44.55) {
+        step(43.1) { enter(navigation.topViewController as? AvaCallServerController, 0, 1, "verify while editing") }
+        step(44.85) {
             guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostError",
                   AvaWire.host == AvaWire.defaultHost else { note("untrusted domain", failure: true); return }
             window.overrideUserInterfaceStyle = .dark
