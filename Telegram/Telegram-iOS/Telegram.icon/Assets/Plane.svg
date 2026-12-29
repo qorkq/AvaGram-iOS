@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>AvaGram</title>
+  <defs>
+    <linearGradient id="top" x1="0.35" y1="0" x2="0.6" y2="1">
+      <stop stop-color="#BBC1CB"/>
+      <stop offset=".46" stop-color="#FFFFFF"/>
+      <stop offset=".94" stop-color="#E9EBF0"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="sail" gradientUnits="userSpaceOnUse" x1="818" y1="759" x2="526" y2="437">
+      <stop stop-color="#888F9A"/>
+      <stop offset=".42" stop-color="#CDD2DB"/>
+      <stop offset=".75" stop-color="#F2F4F7"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".19" y1=".55" x2=".39" y2=".83">
+      <stop stop-color="#373D48"/>
+      <stop offset=".54" stop-color="#858C99"/>
+      <stop offset=".97" stop-color="#BFC5CE"/>
+    </linearGradient>
+    <linearGradient id="under" x1=".6" y1=".1" x2=".8" y2="1">
+      <stop stop-color="#11151B"/>
+      <stop offset="1" stop-color="#59616E"/>
+    </linearGradient>
+    <linearGradient id="seam" x1=".09" y1=".6" x2=".9" y2=".1">
+      <stop stop-color="#C6CBD3"/>
+      <stop offset=".42" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#ABB0BB"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#under)" d="M296 736L436 523L553 630L313 748Q293 758 296 736Z"/>
+  <path fill="url(#sail)" d="M126 466Q128 449 160 438L805 201C851 184 878 208 863 255L689 773C675 816 649 827 612 792L430 617L299 747L347 557L155 496Q124 487 126 466Z"/>
+  <path fill="url(#top)" d="M126 466Q128 449 160 438L805 201C832 191 853 195 862 209L813 251L346 559L155 496Q124 487 126 466Z"/>
+  <path fill="url(#fold)" d="M346 559L813 251C825 243 830 249 820 259L430 617L310 747Q293 760 296 736Z"/>
+  <path fill="url(#seam)" d="M346 559L813 251C825 243 830 249 820 259L430 619L310 747L428 614L818 258C825 250 821 249 814 253L345 563Z"/>
+</svg>

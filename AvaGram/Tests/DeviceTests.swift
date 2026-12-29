@@ -1,0 +1,511 @@
+import CryptoKit
+import Foundation
+
+private enum TestError: Error { case expectedFailure(String) }
+private func rejects(_ label: String, _ evaluate: () throws -> Void) throws {
+    do { try evaluate() } catch { return }
+    throw TestError.expectedFailure(label)
+}
+
+@main
+struct DeviceTests {
+    static func main() throws {
+        try archive()
+        try archiveDeliveryOrder()
+        try timeline()
+        try chatScopesAndEdits()
+        try viewOnceAndLimits()
+        try attachmentVersionsAndIsolation()
+        try advancedRules()
+        precondition(AvaWire.validHost("calls.example.org"))
+        for bad in ["localhost", ".example.org", "user@host.example", "other.example/path", "example.org:3478", "-test.example", "a..b", "foo.bar\n"] {
+            precondition(!AvaWire.validHost(bad))
+        }
+        try wire()
+        print("PASS • encrypted archive, media, versioning, retention and signed calls")
+    }
+
+    static func advancedRules() throws {
+        let v6 = #"{"enabled":true,"download":true,"allowViewOnce":true,"allowSecretScreenshots":true,"lock":true,"days":30,"megabytes":1024,"chats":[88,false,99,true]}"#
+        var options = try JSONDecoder().decode(AvaArchiveOptions.self, from: Data(v6.utf8))
+        precondition(options.exceptionPeers == [88, 99] && options.includes(99, kind: .secret))
+        precondition(!options.hideSecretShotNotice && options.canHoldPhoto && !options.privacy.hidesPresence)
+        precondition(!options.privacy.hidesTyping && !options.privacy.hidesStories && options.privacy.protectedFiles != true)
+        let formats: [String] = ["Фото", "Видео", "Голосовое", "Кружок", "Аудио", "GIF", "Стикер", "Файл"]
+        precondition(formats.map(AvaMediaKind.init(label:)) == AvaMediaKind.allCases)
+        precondition(AvaMediaKind(label: "Иной формат") == .document)
+        let chat = AvaRuleScope.chat(42, .group)
+        let root = options.resolved(chat)
+        precondition(root.types(.archive) == AvaMediaKind.all && root.limit(.mobile) == 25)
+        precondition(!root.shouldFetch(showingPage: false, age: 0))
+        precondition(root.shouldFetch(showingPage: true, age: 0))
+        var general = AvaMediaRule()
+        general.wifiMB = 1024
+        general.mobileMB = 5
+        general.mobile = [AvaMediaKind.voice.rawValue, AvaMediaKind.photo.rawValue]
+        general.archive = AvaMediaKind.all.subtracting([AvaMediaKind.photo.rawValue])
+        options.setRule(general, for: .account)
+        let changed = options
+        var group = AvaMediaRule()
+        group.ageDays = 7
+        group.mobileMB = 10
+        group.fetchUnopened = true
+        group.saveText = false
+        options.setRule(group, for: .source(.group))
+        var peerRule = AvaMediaRule()
+        peerRule.wifi = []
+        peerRule.keepRevisions = false
+        options.setRule(peerRule, for: chat)
+        let result = options.resolved(chat)
+        precondition(!result.keeps(.photo) && result.keeps(.voice) && result.saveText == false && result.keepRevisions == false)
+        precondition(result.limit(.wifi) == 1024 && result.limit(.mobile) == 10 && result.types(.wifi).isEmpty)
+        precondition(!result.allowsFetch(.voice, on: .wifi, bytes: 42))
+        precondition(result.allowsFetch(.voice, on: .mobile, bytes: 10 * 1_048_576))
+        precondition(!result.allowsFetch(.photo, on: .mobile, bytes: 1))
+        precondition(!result.allowsFetch(.voice, on: .mobile, bytes: 10 * 1_048_576 + 1))
+        precondition(!result.allowsFetch(.voice, on: .mobile, bytes: nil))
+        precondition(!result.allowsFetch(.video, on: .mobile, bytes: 1))
+        precondition(!result.allowsFetch(.document, on: .archive, bytes: 1))
+        precondition(result.shouldFetch(showingPage: false, age: 7 * 86400 - 1))
+        precondition(!result.shouldFetch(showingPage: false, age: 7 * 86400))
+        precondition(!result.shouldFetch(showingPage: true, age: -.infinity))
+        precondition(!result.shouldFetch(showingPage: true, age: -301))
+        precondition(options.restrictsDownloads(comparedTo: changed))
+        precondition(options.resolved(.chat(43, .group)).allowsFetch(.voice, on: .wifi, bytes: 200_000_000))
+        precondition(options.resolved(.chat(44, .channel)).limit(.mobile) == 5)
+        precondition(options.exceptionPeers == [42, 88, 99] && options.exceptionKinds?[42] == .group)
+        options.privacy.ghost = true
+        options.privacy.manualBurn = true
+        options.privacy.hiddenSecretShots = true
+        precondition(options.privacy.hidesPresence && options.privacy.hidesTyping && options.privacy.hidesStories)
+        precondition(options.canHoldPhoto && options.hideSecretShotNotice)
+        options.privacy.stories = false
+        precondition(!options.privacy.hidesStories && options.privacy.hidesTyping && options.privacy.hidesPresence)
+        options.privacy.ghost = false
+        options.allowSecretScreenshots = false
+        options.allowViewOnce = false
+        precondition(!options.canHoldPhoto && !options.hideSecretShotNotice && !options.privacy.hidesTyping)
+        let restored = try JSONDecoder().decode(AvaArchiveOptions.self, from: JSONEncoder().encode(options))
+        precondition(options == restored && restored.resolved(chat) == result)
+        options.setChat(42, kind: .group, enabled: false)
+        precondition(!options.includes(42, kind: .group))
+        options.resetChat(42)
+        precondition(options.includes(42, kind: .group) && options.exceptionPeers == [88, 99])
+        precondition(options.resolved(chat).types(.wifi) == AvaMediaKind.all)
+        options.personal = false
+        options.setChat(9, kind: .personal, enabled: true)
+        precondition(options.includes(9, kind: .personal) && !options.includes(10, kind: .personal))
+        options.enabled = false
+        precondition(!options.includes(9, kind: .personal) && !options.includes(99, kind: .secret))
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let vault = try AvaVault(directory: scratch, secret: Data(repeating: 17, count: 32))
+        let key = AvaMessageKey(peer: 42, namespace: 0, number: 7)
+        let version = AvaRevision(text: "Первая", editedAt: 1, attachments: [AvaAttachment(resource: "a", name: "a.pdf", kind: "Файл")])
+        var row = AvaRecord(key: key, chat: "Чат", sender: "Автор", sentAt: 1, group: nil, viewOnce: false, versions: [version], capturedAt: Date())
+        try vault.capture(row)
+        try vault.importMedia(key, resource: "a", length: 10) { _, size in Data(repeating: 7, count: size) }
+        row.versions = [AvaRevision(text: "Новая", editedAt: 2, attachments: [])]
+        try vault.capture(row, keepRevisions: false)
+        precondition(vault.record(key)?.versions.count == 1 && vault.record(key)?.latest.text == "Новая" && vault.mediaBytes == 0)
+        print("PASS • migrated 80006, eight formats, Wi-Fi/cellular, limits, precedence, exclusions, revision cleanup and privacy")
+    }
+
+    static func archive() throws {
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: scratch) }
+        let root = scratch.appendingPathComponent("vault", isDirectory: true)
+        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var vault = try AvaVault(directory: root, secret: key)
+        let now = Date()
+        func record(peer: Int64 = 10, number: Int32 = 55, text: String = "Видимый секрет", edit: Int32 = 0, date: Date? = nil) -> AvaRecord {
+            let item = AvaAttachment(resource: "local-image-554", name: "test-photo.jpg", kind: "Фото")
+            let version = AvaRevision(text: text, editedAt: edit, attachments: [item])
+            return AvaRecord(key: AvaMessageKey(peer: peer, namespace: 0, number: number), chat: "Чат", sender: "Юлия",
+                             sentAt: 1234, group: nil, viewOnce: false, versions: [version], capturedAt: date ?? now)
+        }
+        let first = record(), other = record(peer: 11)
+        try vault.capture(first)
+        try vault.capture(other)
+        try vault.capture(first)
+        precondition(vault.count == 2 && vault.list(peer: 10).count == 1)
+        let bytes = Data(repeating: 0xA3, count: 1024 * 1024 + 17)
+        let resource = first.latest.attachments[0].resource
+        try rejects("partial input") {
+            try vault.importMedia(first.key, resource: resource, length: 77) { _,_ in Data([0]) }
+        }
+        try rejects("oversize input") {
+            try vault.importMedia(first.key, resource: resource, length: AvaVault.maxFileSize + 1) { _,_ in nil }
+        }
+        precondition(vault.mediaBytes == 0)
+        func store(_ row: AvaRecord) throws {
+            try vault.importMedia(row.key, resource: resource, length: Int64(bytes.count)) { offset, count in
+                bytes.subdata(in: Int(offset) ..< Int(offset) + count)
+            }
+        }
+        try store(first)
+        try store(first)
+        try vault.capture(record(text: "Обновление", edit: 30))
+        try vault.capture(record(text: "Старые данные", edit: 2))
+        precondition(vault.record(first.key)?.versions.count == 2 && vault.mediaBytes == bytes.count)
+        try vault.removed(first.key, at: now)
+        try vault.capture(record(text: "Запоздалый кадр", edit: 40))
+        try vault.removed(first.key, at: now.addingTimeInterval(30))
+        precondition(vault.record(first.key)?.removedAt == now && vault.record(first.key)?.latest.text == "Обновление")
+        precondition(vault.record(other.key)?.removedAt == nil)
+        let files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        precondition(files.filter { $0.pathExtension == "partial" }.isEmpty)
+        for file in files {
+            let data = try Data(contentsOf: file)
+            for privateText in [first.latest.text, first.sender, resource, "test-photo.jpg"] {
+                precondition(data.range(of: Data(privateText.utf8)) == nil && !file.lastPathComponent.contains(privateText))
+            }
+            precondition(data.range(of: bytes.prefix(128)) == nil)
+        }
+        try rejects("wrong device key") { _ = try AvaVault(directory: root, secret: Data(repeating: 99, count: 32)) }
+        vault = try AvaVault(directory: root, secret: key)
+        precondition(vault.mediaBytes == bytes.count && vault.record(first.key)?.latest.attachments[0].isStored == true)
+        precondition(vault.deleted(peer: 10).map(\.key) == [first.key])
+        precondition(vault.deleted(peer: 11).isEmpty)
+        let broken = root.appendingPathComponent("damaged.row")
+        let retained = root.appendingPathComponent("unknown.blob")
+        try Data([123, 42]).write(to: broken)
+        try Data([1]).write(to: retained)
+        let recovered = try AvaVault(directory: root, secret: key)
+        precondition(recovered.count == 2 && recovered.mediaBytes == vault.mediaBytes)
+        precondition(fm.fileExists(atPath: retained.path) && fm.fileExists(atPath: broken.path))
+        try fm.removeItem(at: broken)
+        vault = try AvaVault(directory: root, secret: key)
+        precondition(!fm.fileExists(atPath: retained.path))
+        let preview = try vault.imageData(first.key, resource: resource, maximum: 2000000)
+        precondition(preview == bytes)
+        try rejects("in-memory preview limit") { _ = try vault.imageData(first.key, resource: resource, maximum: 512) }
+        let destination = scratch.appendingPathComponent("preview/test.jpg")
+        try vault.exportMedia(first.key, resource: resource, to: destination)
+        let copy = try Data(contentsOf: destination)
+        precondition(copy == bytes)
+        try fm.removeItem(at: destination)
+        let asset = files.first { $0.pathExtension == "blob" }!
+        let original = try Data(contentsOf: asset)
+        var damaged = original
+        damaged[damaged.count - 4] ^= 0x01
+        for invalid in [damaged, original.dropLast(50), original + Data([1])] {
+            try invalid.write(to: asset)
+            try rejects("corrupt attachment") { try vault.exportMedia(first.key, resource: resource, to: destination) }
+            precondition(!fm.fileExists(atPath: destination.path))
+        }
+        try original.write(to: asset)
+        try vault.erase(first.key)
+        precondition(vault.deleted(peer: 10).isEmpty)
+        precondition(vault.mediaBytes == 0 && vault.count == 1 && !fm.fileExists(atPath: asset.path))
+        for n in 1 ... 25 { try vault.capture(record(peer: 11, text: "V\(n)", edit: Int32(n))) }
+        precondition(vault.record(other.key)?.versions.count == 20)
+        try vault.capture(record(peer: 20, date: now.addingTimeInterval(-43 * 86400)))
+        var options = AvaArchiveOptions()
+        try vault.trim(options: options, now: now)
+        precondition(vault.count == 1 && vault.list(peer: 11).count == 1)
+        options.megabytes = 1
+        try store(other)
+        try vault.trim(options: options, now: now)
+        precondition(vault.count == 0 && vault.mediaBytes == 0)
+        try vault.capture(first)
+        try store(first)
+        try fm.removeItem(at: asset)
+        try vault.erase(first.key)
+        precondition(vault.count == 0 && vault.mediaBytes == 0)
+        precondition(!options.allowViewOnce && !options.allowSecretScreenshots && options.lock && options.shouldOfferViewOnce)
+        var expanded = options
+        expanded.allowViewOnce = true
+        expanded.inlineDeleted = false
+        precondition(!expanded.restrictsDownloads(comparedTo: options))
+        precondition(options.restrictsDownloads(comparedTo: expanded))
+        expanded.chats[999] = false
+        precondition(expanded.restrictsDownloads(comparedTo: options))
+        options.viewOnceChoiceMade = true
+        precondition(!options.shouldOfferViewOnce)
+        let restoredChoices = try JSONDecoder().decode(AvaArchiveOptions.self, from: JSONEncoder().encode(options))
+        precondition(!restoredChoices.shouldOfferViewOnce)
+        precondition(!options.includes(1, kind: .secret) && options.includes(1, kind: .personal))
+        precondition(options.includes(2, kind: .group) && options.includes(3, kind: .channel))
+        options.chats[1] = false
+        precondition(!options.includes(1, kind: .personal))
+    }
+
+    /// A later edit can leave the same visible caption. Out-of-order history pages
+    /// must not override its timestamp, even across a restart or a late media fetch.
+    static func archiveDeliveryOrder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let id = AvaMessageKey(peer: 200, namespace: 0, number: 43)
+        let now = Date()
+        func message(_ text: String, edit: Int32, local: Int64) -> AvaRecord {
+            let item = AvaAttachment(resource: "clip", name: "заметка.ogg", kind: "Голосовое",
+                                     duration: 12, mimeType: "audio/ogg", localId: local)
+            return AvaRecord(key: id, chat: "Чат", sender: "Юлия", sentAt: 1, group: nil, viewOnce: false,
+                             versions: [AvaRevision(text: text, editedAt: edit, attachments: [item])], capturedAt: now)
+        }
+        try vault.capture(message("Первая подпись", edit: 10, local: 501))
+        try vault.capture(message("Вторая подпись", edit: 20, local: 502))
+        try vault.capture(message("Вторая подпись", edit: 40, local: 503))
+        vault = try AvaVault(directory: root, secret: secret)
+        try vault.capture(message("Устаревший ответ", edit: 30, local: 504))
+        try vault.removed(id, at: now)
+        let clip = Data([4, 8, 15, 16, 23, 42])
+        try vault.importMedia(id, resource: "clip", length: Int64(clip.count)) { _, _ in clip }
+        vault = try AvaVault(directory: root, secret: secret)
+        let rows = vault.deleted(peer: id.peer)
+        guard rows.count == 1, let row = rows.first, row.versions.count == 2,
+              row.latest.text == "Вторая подпись", row.latest.editedAt == 40 else {
+            throw TestError.expectedFailure("stale edit replaced the final caption")
+        }
+        precondition(row.versions.allSatisfy { $0.attachments[0].localId == 501 && $0.attachments[0].isStored })
+        precondition(vault.mediaBytes == clip.count)
+        let restored = try vault.imageData(id, resource: "clip", maximum: Int64(clip.count))
+        precondition(restored == clip)
+        try vault.erase(id)
+        try rejects("late download cannot recreate an erased record") {
+            try vault.importMedia(id, resource: "clip", length: Int64(clip.count)) { _, _ in clip }
+        }
+        precondition(vault.mediaBytes == 0 && vault.count == 0)
+        print("PASS • reordered edits, restored voice notes after restart and late download cleanup")
+    }
+
+    static func viewOnceAndLimits() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defer { try? fm.removeItem(at: root) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let now = Date()
+        func record(_ number: Int32, once: Bool, media: Bool, age: Double) -> AvaRecord {
+            let item = AvaAttachment(resource: "resource-\(number)", name: "private-name.jpg", kind: "Фото", tinyPreview: Data([0,1,2]))
+            return AvaRecord(key: AvaMessageKey(peer: 33, namespace: 0, number: number), chat: "Channel", sender: "Юлия",
+                             sentAt: 55, group: nil, viewOnce: once,
+                             versions: [AvaRevision(text: "Секретная подпись", editedAt: 55, attachments: media ? [item] : [])],
+                             capturedAt: now.addingTimeInterval(-age), chatKind: .channel)
+        }
+        let photo = record(1, once: true, media: true, age: 30)
+        let text = record(2, once: false, media: false, age: 90)
+        let ordinary = record(3, once: false, media: true, age: 0)
+        for row in [photo, text, ordinary] { try vault.capture(row) }
+        try vault.removed(photo.key, at: now.addingTimeInterval(-15))
+        let bytes = Data(repeating: 88, count: 620_000)
+        for row in [photo, ordinary] {
+            try vault.importMedia(row.key, resource: row.latest.attachments[0].resource, length: Int64(bytes.count)) { offset, count in
+                bytes.subdata(in: Int(offset) ..< Int(offset) + count)
+            }
+        }
+        vault = try AvaVault(directory: root, secret: secret)
+        var options = AvaArchiveOptions()
+        precondition(vault.deleted(peer: 33, options: options).isEmpty)
+        options.allowViewOnce = true
+        let concealed = vault.deleted(peer: 33, options: options)
+        precondition(concealed.count == 1 && concealed[0].versions.count == 1)
+        precondition(concealed[0].latest.attachments.isEmpty && concealed[0].latest.text == "Фото · Открыть архив")
+        let visibleData = try JSONEncoder().encode(concealed)
+        precondition(!String(decoding: visibleData, as: UTF8.self).contains("private-name"))
+        let page = AvaTimeline.page(concealed, peer: 33, namespace: 0, live: [], lower: nil, upper: nil, includeOpened: true)
+        precondition(page == concealed && page[0].latest.text != photo.latest.text)
+        precondition(AvaTimeline.page(concealed, peer: 33, namespace: 0, live: [1], lower: nil, upper: nil, includeOpened: true).isEmpty)
+        options.channels = false
+        precondition(vault.deleted(peer: 33, options: options).isEmpty)
+        options.megabytes = 1
+        try vault.trim(options: options, now: now)
+        precondition(vault.record(ordinary.key) == nil && vault.record(text.key) != nil)
+        precondition(vault.record(photo.key)?.latest.attachments[0].isStored == true)
+        precondition(vault.historyKeys == [photo.key])
+        let target = root.appendingPathComponent("export/test.jpg")
+        try vault.exportMedia(photo.key, resource: photo.latest.attachments[0].resource, to: target)
+        let exported = try Data(contentsOf: target)
+        precondition(exported == bytes)
+        try vault.erase(photo.key)
+        precondition(vault.historyKeys.isEmpty)
+        print("PASS • one-time file after deletion, concealed chat link, export, feed limits and text preservation")
+    }
+
+    /// One peer per chat type, all using the same numeric message id. Resource
+    /// strings and user-visible filenames may repeat, including across edits.
+    static func attachmentVersionsAndIsolation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let formats: [(String, String)] = [
+            ("Фото", "image/jpeg"), ("Видео", "video/mp4"), ("Голосовое", "audio/ogg"),
+            ("Кружок", "video/mp4"), ("Аудио", "audio/mpeg"), ("Файл", "application/pdf"),
+            ("GIF", "image/gif"), ("Стикер", "image/webp"), ("Стикер", "video/webm"),
+            ("Стикер", "application/x-tgsticker")
+        ]
+        let scopes: [AvaChatKind] = [.personal, .group, .channel]
+        let stamp = Date(timeIntervalSince1970: 1_798_500_000)
+        var expected: [AvaMessageKey: [String: Data]] = [:]
+        for (index, kind) in scopes.enumerated() {
+            let key = AvaMessageKey(peer: 800 + Int64(index), namespace: 0, number: 44)
+            func make(_ revision: Int, formatting: Bool = false) -> AvaRecord {
+                let items = formats.enumerated().map { n, format -> AvaAttachment in
+                    let resource = "resource-\(n)" + (n == 0 && revision > 0 ? "-replacement" : "")
+                    return AvaAttachment(resource: resource, name: "Одинаковое имя", kind: format.0,
+                                         duration: n == 2 ? 17 : nil, mimeType: format.1,
+                                         waveform: n == 2 ? Data([3, 5, 8]) : nil, localId: Int64(100 * revision + n + 1))
+                }
+                let revision = AvaRevision(text: "Подпись", editedAt: 123, attachments: items, entities: formatting ? Data([1]) : nil)
+                return AvaRecord(key: key, chat: "Чат", sender: "Автор", sentAt: 123, group: nil, viewOnce: false,
+                                 versions: [revision], capturedAt: stamp, thread: kind == .group ? 7 : nil, chatKind: kind)
+            }
+            try vault.capture(make(0))
+            try vault.capture(make(1))
+            try vault.capture(make(2, formatting: true))
+            try vault.capture(make(3, formatting: true))
+            try vault.removed(key, at: stamp)
+            let saved = vault.record(key)!
+            precondition(saved.versions.count == 3 && saved.latest.entities == Data([1]))
+            precondition(saved.latest.attachments[2].localId == saved.versions[0].attachments[2].localId)
+            for item in saved.versions.flatMap(\.attachments) where expected[key]?[item.resource] == nil {
+                // Use deterministic data to isolate storage from codec and UI tests.
+                let data = Data("\(key.peer) • \(item.resource) • \(item.kind)".utf8)
+                expected[key, default: [:]][item.resource] = data
+                try vault.importMedia(key, resource: item.resource, length: Int64(data.count)) { offset, size in
+                    data.subdata(in: Int(offset) ..< Int(offset) + size)
+                }
+            }
+        }
+        vault = try AvaVault(directory: root, secret: secret)
+        for (key, files) in expected {
+            let row = vault.deleted(peer: key.peer).first!
+            precondition(row.key == key && row.resources.count == formats.count + 1)
+            precondition(row.versions.allSatisfy { $0.attachments.allSatisfy(\.isStored) })
+            precondition(row.latest.attachments[2].durationText == "0:17" && row.latest.attachments[2].waveform == Data([3, 5, 8]))
+            precondition(row.latest.attachments.map(\.mimeType) == formats.map { $0.1 })
+            for (resource, expectedData) in files {
+                let url = root.appendingPathComponent("export/\(key.peer)/\(resource)")
+                try vault.exportMedia(key, resource: resource, to: url)
+                let actual = try Data(contentsOf: url)
+                precondition(actual == expectedData)
+            }
+        }
+        let one = AvaMessageKey(peer: 801, namespace: 0, number: 44)
+        try vault.erase(one)
+        vault = try AvaVault(directory: root, secret: secret)
+        precondition(vault.count == 2 && vault.deleted(peer: one.peer).isEmpty)
+        for (key, files) in expected where key != one {
+            let actual = try vault.imageData(key, resource: "resource-0", maximum: 1024)
+            precondition(actual == files["resource-0"])
+        }
+        print("PASS • independent chat files after edits, formatting, restart, export and selective deletion")
+    }
+
+    static func chatScopesAndEdits() throws {
+        let json = #"{"enabled":true,"download":true,"allowViewOnce":true,"allowSecretScreenshots":false,"lock":true,"days":30,"megabytes":1024,"chats":[42,false,43,true]}"#
+        var preferences = try JSONDecoder().decode(AvaArchiveOptions.self, from: Data(json.utf8))
+        precondition(preferences.allowViewOnce && !preferences.includes(42, kind: .group))
+        precondition(preferences.includes(1, kind: .group) && preferences.includes(2, kind: .channel))
+        precondition(!preferences.includes(3, kind: .secret) && !preferences.includes(43, kind: .unavailable))
+        preferences.channels = false
+        precondition(!preferences.includes(1, kind: .channel) && preferences.includes(1, kind: .group))
+        precondition(preferences.includes(43, kind: .channel))
+        precondition(!preferences.shouldFetch(kind: .group, showingPage: false, age: 1))
+        precondition(preferences.shouldFetch(kind: .group, showingPage: true, age: 1))
+        preferences.backgroundFeeds = true
+        precondition(preferences.shouldFetch(kind: .group, showingPage: false, age: 1))
+        precondition(!preferences.shouldFetch(kind: .group, showingPage: true, age: 86400))
+        preferences.enabled = false
+        precondition(!preferences.includes(43, kind: .channel))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var vault = try AvaVault(directory: directory, secret: secret)
+        let now = Date()
+        func record(_ number: Int32, _ version: UInt32, topic: Int64?, once: Bool = false) -> AvaRecord {
+            let item = AvaAttachment(resource: "image-\(version)", name: "photo.jpg", kind: "Фото")
+            let revision = AvaRevision(text: "Подпись", editedAt: 9999, attachments: [item])
+            return AvaRecord(key: AvaMessageKey(peer: 77, namespace: 0, number: number), chat: "Группа", sender: "Юлия",
+                             sentAt: 9900, group: nil, viewOnce: once, versions: [revision], capturedAt: now,
+                             thread: topic, originalStableId: 7, originalStableVersion: version)
+        }
+        let first = record(25, 0, topic: 12)
+        try vault.capture(first)
+        for version in 1 ... 25 { try vault.capture(record(25, UInt32(version), topic: 12)) }
+        try vault.capture(record(25, 24, topic: 12))
+        let saved = vault.record(first.key)!
+        precondition(saved.versions.count == 20 && saved.versions[0].attachments[0].resource == "image-0")
+        precondition(saved.latest.attachments[0].resource == "image-25")
+        try vault.removed(first.key)
+        for row in [record(26, 0, topic: 13), record(27, 0, topic: nil), record(28, 0, topic: 12, once: true)] {
+            try vault.capture(row)
+            try vault.removed(row.key)
+        }
+        vault = try AvaVault(directory: directory, secret: secret)
+        let deleted = vault.deleted(peer: 77)
+        func page(_ topic: Int64?, _ forum: Bool) -> [Int32] {
+            AvaTimeline.page(deleted, peer: 77, namespace: 0, live: [], lower: nil, upper: nil,
+                             thread: topic, separateTopics: forum).map(\.key.number)
+        }
+        precondition(page(12, true) == [25] && page(13, true) == [26] && page(14, true).isEmpty)
+        precondition(page(nil, true) == [27] && page(nil, false) == [25, 26, 27])
+        print("PASS • scope migration, per-chat exceptions, thread isolation, same-second media edits and original retention")
+    }
+
+    static func timeline() throws {
+        let now = Date()
+        func entry(_ id: Int32, _ time: Int32, peer: Int64 = 10, space: Int32 = 0, removed: Bool = true, once: Bool = false) -> AvaRecord {
+            let item = AvaAttachment(resource: "clip", name: "voice.ogg", kind: "Голосовое", bytes: 42, duration: 74)
+            return AvaRecord(key: AvaMessageKey(peer: peer, namespace: space, number: id), chat: "Чат", sender: "Юлия",
+                             sentAt: time, group: nil, viewOnce: once,
+                             versions: [AvaRevision(text: "Подпись", editedAt: time, attachments: [item])],
+                             removedAt: removed ? now : nil, capturedAt: now, incoming: true, authorId: 10, originalStableId: UInt32(id + 100))
+        }
+        let rows = [entry(1, 100), entry(2, 101), entry(3, 101), entry(4, 101, peer: 11), entry(5, 101, space: 3),
+                    entry(6, 102, removed: false), entry(7, 103, once: true), entry(8, 104), entry(9, 105)]
+        func visible(_ lower: AvaTimeline.Position?, _ upper: AvaTimeline.Position?, live: Set<Int32> = []) -> [Int32] {
+            AvaTimeline.page(rows, peer: 10, namespace: 0, live: live, lower: lower, upper: upper).map(\.key.number)
+        }
+        precondition(visible(nil, nil) == [1,2,3,8,9])
+        precondition(visible(.init(101,3), .init(104,8)) == [3,8])
+        precondition(visible(.init(101,2), nil, live: [2,8]) == [3,9])
+        precondition(visible(nil, .init(101,2), live: [1]) == [2])
+        precondition(visible(.init(104,9), .init(105,8)).isEmpty)
+        precondition(rows[0].latest.attachments[0].durationText == "1:14")
+        var options = try JSONDecoder().decode(AvaArchiveOptions.self, from: JSONEncoder().encode(AvaArchiveOptions()))
+        precondition(options.showDeleted)
+        options.inlineDeleted = false
+        precondition(!options.showDeleted && options.enabled)
+        let data = try JSONEncoder().encode(rows[0])
+        let restored = try JSONDecoder().decode(AvaRecord.self, from: data)
+        precondition(restored == rows[0] && restored.originalStableId == 101)
+        var legacy = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        legacy.removeValue(forKey: "originalStableId")
+        let older = try JSONDecoder().decode(AvaRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
+        precondition(older.originalStableId == nil && older.key == rows[0].key)
+        print("PASS • timeline bounds, duplicate suppression, private media exclusion, duration and persisted direction")
+    }
+
+    static func wire() throws {
+        let a = AvaWire.Device(id: "qa-a"), b = AvaWire.Device(id: "qa-b")
+        let alice = try a.contact, bob = try b.contact
+        precondition(AvaWire.Contact(link: " \(alice.link)\n") == alice)
+        precondition(AvaWire.Contact(link: alice.link + "!") == nil)
+        precondition(AvaWire.Contact(link: alice.link.replacingOccurrences(of: "#contact=", with: "#invite=")) == nil)
+        precondition(AvaWire.Contact(link: alice.link.replacingOccurrences(of: AvaWire.base, with: "https://example.net")) == nil)
+        let id = UUID().uuidString.lowercased()
+        var offer = try a.packet(kind: "offer", call: id, peer: bob, video: true, sdp: "v=0\r\na=fingerprint:sha-256 TEST\r\n")
+        offer.peer = alice.id
+        offer.key = alice.key
+        let fromServer = try JSONDecoder().decode(AvaWire.Packet.self, from: JSONEncoder().encode(offer))
+        precondition(b.check(fromServer, kind: "offer", peer: alice))
+        offer.video = false
+        precondition(!b.check(offer, kind: "offer", peer: alice))
+        offer.video = true
+        offer.sdp = "changed"
+        precondition(!b.check(offer, kind: "offer", peer: alice))
+        let match = try a.verification(call: id, peer: bob) == b.verification(call: id, peer: alice)
+        precondition(match)
+        let other = try a.verification(call: UUID().uuidString, peer: bob) != b.verification(call: id, peer: alice)
+        precondition(other)
+        let relay = AvaWire.Relay(urls: ["turn:example.org:3478"], username: "test", credential: "test")
+        precondition(!relay.valid)
+    }
+}

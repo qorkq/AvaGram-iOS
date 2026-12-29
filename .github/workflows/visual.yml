@@ -1,0 +1,41 @@
+name: iPhone interface
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: Standard Apple silicon image
+        type: choice
+        options: [macos-26, xcode-27]
+        default: macos-26
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check the Xcode toolchain
+        run: |
+          xcodebuild -version
+          uname -m
+          df -h .
+          xcrun simctl list runtimes | grep -E '^iOS ' || true
+      - name: Verify the SDK and the device-only archive
+        run: |
+          AvaGram/Tools/rtc.sh visual
+          AvaGram/Tools/check-ios.sh
+      - name: Run UIKit checks on a disposable simulator
+        run: AvaGram/Tools/visual.sh "$RUNNER_TEMP/preview"
+      - name: Save synthetic-data test video
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UIKit-preview
+          path: ${{ runner.temp }}/preview/preview.mp4
+          retention-days: 1
+          if-no-files-found: warn
+          compression-level: 0

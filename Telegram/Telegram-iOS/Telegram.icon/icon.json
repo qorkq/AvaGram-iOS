@@ -1,0 +1,39 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.14510,0.15294,0.16863,1.00000",
+      "srgb:0.01176,0.01569,0.02353,1.00000"
+    ],
+    "orientation" : {
+      "start" : { "x" : 0.25, "y" : 0.0 },
+      "stop" : { "x" : 0.75, "y" : 1.0 }
+    }
+  },
+  "groups" : [
+    {
+      "blend-mode" : "normal",
+      "layers" : [
+        {
+          "blend-mode" : "normal",
+          "glass" : false,
+          "image-name" : "Plane.png",
+          "name" : "AvaGram"
+        }
+      ],
+      "lighting" : "combined",
+      "shadow" : {
+        "kind" : "layer-color",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 1
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [ "watchOS" ],
+    "squares" : "shared"
+  }
+}

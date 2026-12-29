@@ -1,0 +1,248 @@
+// Compiled into a disposable SIMULATOR TelegramCore only by prepare-chat.py.
+// No Telegram account, network credentials, production account directory or device build is involved.
+#if !targetEnvironment(simulator)
+#error("SimulatorChat must never be in a device target")
+#endif
+import Foundation
+import Postbox
+import SwiftSignalKit
+
+public enum AvaSimulatorChat {
+    private static let me = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000101))
+    public static let partner = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(500000102))
+    private static let removedNumbers: [Int32] = [2, 4, 5, 6]
+
+    public static func mark(_ phase: String) {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        try? Data(phase.utf8).write(to: documents.appendingPathComponent("qa-" + phase), options: .atomic)
+        print("AvaGram test reached " + phase)
+    }
+
+    private static func user(_ id: PeerId, _ first: String, _ last: String) -> TelegramUser {
+        return TelegramUser(id: id, accessHash: nil, firstName: first, lastName: last, username: nil, phone: nil, photo: [],
+                            botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil,
+                            nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil,
+                            subscriberCount: nil, verificationIconFileId: nil)
+    }
+
+    /// The official ComposerHarness uses an isolated Postbox and an unreachable loopback
+    /// proxy. Seed an empty test directory before the app opens its first account.
+    public static func bootstrap(manager: AccountManager<TelegramAccountManagerTypes>, root: String,
+                                 encryption: ValueBoxEncryptionParameters) -> Signal<Void, NoError> {
+        precondition(CommandLine.arguments.contains("--ui-test") && root.hasSuffix("/telegram-ui-tests-data/telegram-data"))
+        mark("bootstrap")
+        let create = manager.transaction { transaction -> AccountRecordId in
+            precondition(transaction.getRecords().isEmpty && transaction.getCurrentAuth() == nil)
+            let _ = updateProxySettingsInteractively(transaction: transaction) { _ in
+                let local = ProxyServerSettings(host: "127.0.0.1", port: 1, connection: .socks5(username: nil, password: nil))
+                return ProxySettings(enabled: true, servers: [local], activeServer: local, useForCalls: false)
+            }
+            let id = transaction.createRecord([])
+            transaction.setCurrentId(id)
+            return id
+        }
+        return create |> mapToSignal { id -> Signal<Void, NoError> in
+            let path = root + "/" + accountRecordIdPathName(id) + "/postbox"
+            let open = openPostbox(basePath: path, seedConfiguration: telegramPostboxSeedConfiguration, encryptionParameters: encryption,
+                                   timestampForAbsoluteTimeBasedOperations: Int32(Date().timeIntervalSince1970),
+                                   isMainProcess: false, isTemporary: false, isReadOnly: false, useCopy: false, useCaches: false,
+                                   removeDatabaseOnError: false)
+            return open |> mapToSignal { result -> Signal<Void, NoError> in
+                switch result {
+                case .upgrading: return .complete()
+                case .error: mark("open-error"); return .never()
+                case let .postbox(store):
+                    return store.transaction { tx -> Void in
+                        tx.setState(AuthorizedAccountState(isTestingEnvironment: false, masterDatacenterId: 2,
+                                                           peerId: me, state: nil, invalidatedChannels: []))
+                        tx.updatePeersInternal([user(me, "Алексей", "Орлов"), user(partner, "Маша", "Соколова")]) { _, peer in peer }
+                        // An offline user without this cached response remains in
+                        // BusinessIntro.unknown. Telegram intentionally holds the entire
+                        // initial history until it knows whether a greeting is needed.
+                        tx.updatePeerCachedData(peerIds: [me, partner], update: { _, _ in
+                            CachedUserData().withUpdatedBusinessIntro(nil)
+                        })
+                        // Give the root chat list a complete local result, even if the simulator is offline.
+                        let first = StoreMessage(id: messageId(1), customStableId: nil, globallyUniqueId: nil, groupingKey: nil,
+                                                 threadId: nil, timestamp: Int32(Date().timeIntervalSince1970) - 385,
+                                                 flags: [], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
+                                                 authorId: me, text: "В субботу идём в планетарий?", attributes: [], media: [])
+                        let _ = tx.addMessages([first], location: .UpperHistoryBlock)
+                        tx.updatePeerChatListInclusion(partner, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
+                        for group in [PeerGroupId.root, PeerGroupId.group(1)] {
+                            let _ = tx.getTopChatListIndices(groupId: group, count: 10)
+                            for hole in tx.allChatListHoles(groupId: group) {
+                                tx.replaceChatListHole(groupId: group, index: hole.index, hole: nil)
+                            }
+                        }
+                        mark("seeded")
+                    }
+                }
+            } |> take(1)
+        } |> deliverOnMainQueue
+    }
+
+    private static func messageId(_ number: Int32) -> MessageId {
+        return MessageId(peerId: partner, namespace: Namespaces.Message.Cloud, id: number)
+    }
+
+    public static func populate(_ account: Account) -> Signal<Void, NoError> {
+        precondition(account.peerId == me && account.basePath.contains("/telegram-ui-tests-data/"))
+        mark("populate")
+        let now = Int32(Date().timeIntervalSince1970)
+        let photoData = try! Data(contentsOf: Bundle.main.url(forResource: "Apollo17", withExtension: "jpg")!)
+        let voiceData = try! Data(contentsOf: Bundle.main.url(forResource: "Voice", withExtension: "ogg")!)
+        let fileData = Data("18.00   Планетарий\n19.30   Прогулка".utf8)
+        let photoResource = LocalFileMediaResource(fileId: 30001, size: Int64(photoData.count))
+        let voiceResource = LocalFileMediaResource(fileId: 30002, size: Int64(voiceData.count))
+        let docResource = LocalFileMediaResource(fileId: 30003, size: Int64(fileData.count))
+        for (resource, bytes) in [(photoResource, photoData), (voiceResource, voiceData), (docResource, fileData)] {
+            account.postbox.mediaBox.storeResourceData(resource.id, data: bytes, synchronous: true)
+        }
+        let representation = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 500, height: 500),
+            resource: photoResource, progressiveSizes: [], immediateThumbnailData: nil)
+        let image = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: 401),
+            representations: [representation], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        let peaks = Data((0..<63).map { UInt8(truncatingIfNeeded: ($0 * 137 + 5) ^ ($0 * 11)) })
+        let voice = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 402), partialReference: nil,
+            resource: voiceResource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil,
+            mimeType: "audio/ogg", size: Int64(voiceData.count), attributes: [
+                .Audio(isVoice: true, duration: 12, title: nil, performer: nil, waveform: peaks)
+            ], alternativeRepresentations: [])
+        let document = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 403), partialReference: nil,
+            resource: docResource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil,
+            mimeType: "text/plain", size: Int64(fileData.count), attributes: [.FileName(fileName: "Программа.txt")],
+            alternativeRepresentations: [])
+        func message(_ number: Int32, _ incoming: Bool, _ text: String, _ media: [Media] = [], tags: MessageTags = []) -> StoreMessage {
+            return StoreMessage(id: messageId(number), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
+                                timestamp: now - (8 - number) * 55, flags: incoming ? [.Incoming] : [], tags: tags, globalTags: [],
+                                localTags: [], forwardInfo: nil, authorId: incoming ? partner : me, text: text, attributes: [], media: media)
+        }
+        let messages: [StoreMessage] = [
+            message(2, true, "Да, давай встретимся у входа в шесть."),
+            message(3, false, "Договорились!"),
+            message(4, true, "", [voice], tags: .voiceOrInstantVideo),
+            message(5, true, "Вот этот снимок покажут на выставке", [image]),
+            message(6, false, "", [document]),
+            message(7, true, "Билеты уже у меня ❤️")
+        ]
+        return account.postbox.transaction { tx -> Void in
+            let _ = tx.addMessages(messages, location: .UpperHistoryBlock)
+            tx.removeHole(peerId: partner, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
+            tx.resetIncomingReadStates([partner: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: 7, maxOutgoingReadId: 7,
+                                                                                   maxKnownId: 7, count: 0, markedUnread: false)]])
+            tx.updatePeerChatListInclusion(partner, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
+        } |> deliverOnMainQueue
+    }
+
+    /// Wait for Telegram to produce real message nodes. A slow simulator must
+    /// never delete the fixtures while the history is still loading.
+    public static func whenVisible(attempt: Int = 0, ids: @escaping () -> Set<Int32>, run: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 2.5 : 0.4)) {
+            let visible = ids()
+            if visible.isSuperset(of: [4, 5, 6]) {
+                mark("initial-" + String(visible.count))
+                run()
+            } else if attempt < 50 {
+                whenVisible(attempt: attempt + 1, ids: ids, run: run)
+            } else {
+                mark("timeout-" + String(visible.count))
+            }
+        }
+    }
+
+    public static func deleteAndVerify(account: Account, archive: AvaArchive) {
+        let ids = removedNumbers.map(messageId)
+        let _ = (account.postbox.transaction { tx -> Void in
+            tx.deleteMessages(ids, forEachMedia: nil)
+            precondition(ids.allSatisfy { !tx.messageExists(id: $0) } && tx.messageExists(id: messageId(1)))
+        } |> deliverOnMainQueue).start(next: { _ in
+            mark("deleted")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                archive.list(peer: partner.toInt64()) { result in
+                    guard case let .success(items) = result else { mark("vault-error"); return }
+                    let gone = items.filter { $0.removedAt != nil }
+                    guard gone.map({ $0.key.number }).sorted() == removedNumbers, items.count == 7 else {
+                        mark("counts-\(items.count)-\(gone.count)")
+                        return
+                    }
+                    var local = 0
+                    for row in gone {
+                        let projected = AvaDeletedMessageAttribute(record: row, archive: archive).displayContent()
+                        for media in projected.media {
+                            if media is TelegramMediaFile || media is TelegramMediaImage { local += 1 }
+                        }
+                    }
+                    guard local == 3 else { mark("media-\(local)"); return }
+                    mark("verified")
+                    verifyOtherChats(account: account, archive: archive)
+                }
+            }
+        })
+    }
+
+    /// Use the real Postbox, account observer, MediaBox and encrypted store.
+    /// These peers exist only in the isolated simulator account. They share a
+    /// message number to catch accidental global-id lookups across channels.
+    private static func verifyOtherChats(account: Account, archive: AvaArchive) {
+        precondition(account.peerId == me && account.basePath.contains("/telegram-ui-tests-data/"))
+        let now = Int32(Date().timeIntervalSince1970)
+        let group = TelegramGroup(id: PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(500000103)),
+            title: "Тестовая группа", photo: [], participantCount: 2, role: .member, membership: .Member, flags: [],
+            defaultBannedRights: nil, migrationReference: nil, creationDate: now - 900, version: 1)
+        func channel(_ number: Int64, forum: Bool) -> TelegramChannel {
+            return TelegramChannel(id: PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(number)),
+                accessHash: nil, title: forum ? "Тестовый форум" : "Тестовый канал", username: nil, photo: [],
+                creationDate: now - 900, version: 1, participationStatus: .member,
+                info: forum ? .group(TelegramChannelGroupInfo(flags: [])) : .broadcast(TelegramChannelBroadcastInfo(flags: [])),
+                flags: forum ? [.isForum] : [], restrictionInfo: nil, adminRights: nil, bannedRights: nil, defaultBannedRights: nil,
+                usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil,
+                profileBackgroundEmojiId: nil, emojiStatus: nil, approximateBoostLevel: nil, subscriptionUntilDate: nil,
+                verificationIconFileId: nil, sendPaidMessageStars: nil, linkedMonoforumId: nil)
+        }
+        let forum = channel(500000104, forum: true)
+        let feed = channel(500000105, forum: false)
+        let entries: [(PeerId, AvaChatKind, Int64?)] = [(group.id, .group, nil), (forum.id, .group, 70), (feed.id, .channel, nil)]
+        let ids = entries.map { MessageId(peerId: $0.0, namespace: Namespaces.Message.Cloud, id: 700) }
+        let photoData = try! Data(contentsOf: Bundle.main.url(forResource: "Apollo17", withExtension: "jpg")!)
+        let resource = LocalFileMediaResource(fileId: 30004, size: Int64(photoData.count))
+        account.postbox.mediaBox.storeResourceData(resource.id, data: photoData, synchronous: true)
+        let image = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: 404),
+            representations: [TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 500, height: 500),
+                resource: resource, progressiveSizes: [], immediateThumbnailData: nil)],
+            immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        func sample(_ index: Int, edit: Bool) -> StoreMessage {
+            let attributes: [MessageAttribute] = edit ? [EditedMessageAttribute(date: now - 300, isHidden: false)] : []
+            return StoreMessage(id: ids[index], customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: entries[index].2,
+                timestamp: now - 500, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
+                authorId: index == 2 ? feed.id : partner, text: (edit ? "После " : "До ") + String(index),
+                attributes: attributes, media: [image])
+        }
+        let _ = (account.postbox.transaction { tx -> Void in
+            tx.updatePeersInternal([group, forum, feed]) { _, peer in peer }
+            let _ = tx.addMessages(entries.indices.map { sample($0, edit: false) }, location: .Random)
+            // Both the edit and the delete happen before this transaction commits.
+            for index in entries.indices {
+                tx.updateMessage(ids[index]) { _ in .update(sample(index, edit: true)) }
+            }
+            tx.deleteMessages(ids, forEachMedia: nil)
+            precondition(ids.allSatisfy { !tx.messageExists(id: $0) })
+        } |> deliverOnMainQueue).start(next: { _ in
+            archive.list(peer: nil) { result in
+                guard case let .success(items) = result else { mark("community-vault-error"); return }
+                for index in entries.indices {
+                    let (peer, kind, topic) = entries[index]
+                    guard let row = items.first(where: { $0.key.peer == peer.toInt64() && $0.key.number == 700 }),
+                          row.chatKind == kind, row.thread == topic, row.removedAt != nil,
+                          row.versions.map(\.text) == ["До " + String(index), "После " + String(index)],
+                          row.versions.allSatisfy({ $0.attachments.first?.isStored == true }) else {
+                        mark("community-mismatch-" + String(index))
+                        return
+                    }
+                }
+                mark("communities-verified")
+            }
+        })
+    }
+}

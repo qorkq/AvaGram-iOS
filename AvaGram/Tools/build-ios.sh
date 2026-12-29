@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Run only in a freshly prepared source tree. No signing material is needed for an unsigned archive.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+config="${1:?Supply a temporary Telegram build configuration}"
+output="${2:?Supply an output directory}"
+test -f "$config"
+test -f AvaGram/RTC/LiveKitWebRTC.xcframework/Info.plist
+test "$(git rev-parse HEAD)" = "$(cat AvaGram/Tools/pin.txt)"
+umask 077
+work=$(mktemp -d)
+configuration=release_arm64
+if test "${3:-}" = chat; then
+  configuration=release_sim_arm64
+  python3 AvaGram/Tools/prepare-chat.py
+  git add --intent-to-add -- submodules/TelegramCore/Sources/AvaGram/AvaSimulatorChat.swift
+else
+  test ! -f submodules/TelegramCore/Sources/AvaGram/AvaSimulatorChat.swift
+fi
+rule=build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl
+td_rule=third-party/td/build-td-bazel.sh
+cp "$td_rule" "$work/build-td-bazel.sh"
+cp "$rule" "$work/ios_rules.bzl"
+cp .bazelrc "$work/bazelrc"
+cp build-system/Make/Make.py "$work/Make.py"
+cleanup() {
+  cp "$work/build-td-bazel.sh" "$td_rule"
+  cp "$work/ios_rules.bzl" "$rule"
+  cp "$work/bazelrc" .bazelrc
+  cp "$work/Make.py" build-system/Make/Make.py
+  rm -f build-input/configuration-repository/variables.bzl
+  # Bazel's vendored Python distribution contains read-only directories.
+  # The runner owns the disposable Bazel root. An EXIT hook must never replace
+  # the build result or prevent upload of a verified IPA.
+  if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+    find -P "$work" -type d ! -perm -u+w -exec chmod u+w {} + || true
+    rm -rf "$work" || echo "Could not remove every local Bazel cache entry" >&2
+  fi
+}
+trap cleanup EXIT
+python3 AvaGram/Tools/prepare-td.py "$td_rule"
+python3 - "$rule" <<'PY'
+from pathlib import Path
+import sys
+rule = Path(sys.argv[1])
+s = rule.read_text()
+prefix = 'if platform_prerequisites.platform.is_device:'
+target = prefix + '\n        processor_partials.append(\n            partials.provisioning_profile_partial('
+if target not in s:
+    raise SystemExit("Review the pinned Apple rule before preparing an unsigned build.")
+rule.write_text(s.replace(target, target.replace(prefix, 'if platform_prerequisites.platform.is_device and provisioning_profile:')))
+# Device symbols for a private unsigned test build would exceed the hosted runner disk.
+make = Path('build-system/Make/Make.py')
+s = make.read_text().replace("'--apple_generate_dsym',", "'--noapple_generate_dsym',").replace("'--output_groups=+dsyms',", "")
+make.write_text(s)
+PY
+cat >>.bazelrc <<'EOF'
+
+# AvaGram device archive, distributed without credentials or unprovisioned plugins.
+build --//Telegram:disableProvisioningProfiles
+build --//Telegram:disableExtensions
+build --features=disable_legacy_signing
+# Four concurrent build actions on M2, preserving the two-worker Swift limit.
+build --jobs=4
+build --local_resources=memory=10500
+build --worker_max_instances=2
+build --copt=-g0
+build --host_copt=-g0
+build --@build_bazel_rules_swift//swift:copt=-gnone
+
+EOF
+build_number="${AVAGRAM_BUILD_NUMBER:-$((70000 + ${GITHUB_RUN_NUMBER:-1}))}"
+[[ "$build_number" =~ ^[0-9]{1,9}$ ]] || { echo "Invalid build number." >&2; exit 2; }
+flags=()
+xcode_version=$(xcodebuild -version)
+case "$xcode_version" in
+  "Xcode 27.1"$'\n'*) ;;
+  "Xcode 27."*) flags+=(--overrideXcodeVersion) ;;
+  *) echo "Xcode 27 is required." >&2; exit 1 ;;
+esac
+target_args=()
+if [[ "${3:-}" == td ]]; then
+  target_args+=(--target=//AvaGram/Tests/TD:AvaTDCheck)
+fi
+python3 -u build-system/Make/Make.py ${flags[@]+"${flags[@]}"} --bazelUserRoot="$work/bazel" \
+  build --configurationPath="$config" --xcodeManagedCodesigning \
+  --configuration="$configuration" --buildNumber="$build_number" ${target_args[@]+"${target_args[@]}"}
+if [[ "${3:-}" == td ]]; then
+  python3 AvaGram/Tools/verify-td.py
+  exit 0
+fi
+src=bazel-bin/Telegram/Telegram.ipa
+test -s "$src"
+mkdir -p "$output"
+if test "$configuration" = release_sim_arm64; then
+  AvaGram/Tools/record-chat.sh "$output"
+else
+  python3 AvaGram/Tools/verify-ipa.py "$src" "$output"
+fi
+df -h .

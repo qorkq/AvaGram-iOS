@@ -1,0 +1,202 @@
+import Foundation
+import UIKit
+
+private final class FixtureArchive: AvaArchiveAccess {
+    var options: AvaArchiveOptions = {
+        var value = AvaArchiveOptions()
+        value.lock = false
+        value.allowViewOnce = true
+        return value
+    }()
+
+    func setOptions(_ options: AvaArchiveOptions) { self.options = options }
+    func list(peer: Int64?, completion: @escaping (Result<[AvaRecord], Error>) -> Void) {
+        let photo = AvaAttachment(resource: "sample", name: "Озеро.jpg", kind: "Фото", bytes: 1900544)
+        let now: Int32 = 1_798_500_000
+        let examples = ["Встречаемся в субботу у причала. Захвати термос, если сможешь.",
+                        "Расписание на выходные", "Здесь очень красиво", "Позвоню, как доберусь."]
+        let names = ["Аня", "Михаил", "Вера", "Алексей"]
+        let records = examples.enumerated().map { index, text -> AvaRecord in
+            let key = AvaMessageKey(peer: peer ?? Int64(index), namespace: 0, number: Int32(index))
+            let timestamp = now - Int32(index * 4800)
+            var edits = [AvaRevision(text: text, editedAt: timestamp, attachments: index == 0 || index == 2 ? [photo] : [])]
+            if index == 0 { edits.append(AvaRevision(text: "Встречаемся в воскресенье у причала. Термос я возьму.", editedAt: timestamp + 60, attachments: [photo])) }
+            let date = Date(timeIntervalSince1970: Double(timestamp + 120))
+            return AvaRecord(key: key, chat: names[index], sender: names[index], sentAt: timestamp,
+                             group: nil, viewOnce: index == 2, versions: edits, removedAt: index == 3 ? nil : date, capturedAt: date)
+        }
+        completion(.success(records))
+    }
+    func erase(_ key: AvaMessageKey, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
+    func clear(peer: Int64?, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
+    func export(_ id: AvaMessageKey, item: AvaAttachment, completion: @escaping (Result<URL, Error>) -> Void) { completion(.failure(CocoaError(.fileNoSuchFile))) }
+}
+
+@main
+final class VisualDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: "Preview", sessionRole: session.role)
+        configuration.delegateClass = VisualScene.self
+        return configuration
+    }
+}
+
+final class VisualScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let fixture = FixtureArchive()
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        let panel = AvaPanel(archive: fixture, chat: nil, onUpdate: {})
+        let navigation = UINavigationController(rootViewController: panel)
+        window.rootViewController = navigation
+        self.window = window
+        window.makeKeyAndVisible()
+        window.overrideUserInterfaceStyle = .light
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let started = ProcessInfo.processInfo.systemUptime
+        var diagnostics = ""
+        var failed = false
+        func note(_ phase: String, failure: Bool = false) {
+            failed = failed || failure
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            let visible = navigation.visibleViewController.map { String(describing: type(of: $0)) } ?? "none"
+            let status = failure ? "FAIL" : "STEP"
+            diagnostics += String(format: "%.3f", elapsed) + " \(status) \(phase) \(visible)\n"
+            try? Data(diagnostics.utf8).write(to: directory.appendingPathComponent("qa-progress"), options: .atomic)
+        }
+        // Space steps relative to the preceding UI action. On first boot a
+        // blocked main thread must not execute several queued taps at once.
+        var steps: [(Double, () -> Void)] = []
+        func step(_ time: Double, _ action: @escaping () -> Void) {
+            steps.append((time, action))
+        }
+        note("launch")
+        step(1.4) {
+            guard panel.tableView.numberOfSections == 4 else { note("main panel", failure: true); return }
+            panel.tableView.scrollToRow(at: IndexPath(row: 2, section: 3), at: .bottom, animated: true)
+        }
+        step(2.6) {
+            window.overrideUserInterfaceStyle = .dark
+            panel.tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: true)
+        }
+        step(3.8) {
+            if panel.tableView.numberOfSections == 4 { panel.tableView(panel.tableView, didSelectRowAt: IndexPath(row: 0, section: 1)) }
+        }
+        step(5.2) {
+            guard let list = navigation.topViewController as? AvaRecordList, list.tableView.numberOfRows(inSection: 0) == 3 else {
+                note("records", failure: true); return
+            }
+            list.tableView(list.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        }
+        step(6.6) {
+            guard let detail = navigation.topViewController as? AvaRecordDetail,
+                  let download = detail.navigationItem.rightBarButtonItems?.last,
+                  download.accessibilityLabel == "Сохранить вложение",
+                  let action = download.action, let target = download.target else {
+                note("no save button", failure: true); return
+            }
+            if !UIApplication.shared.sendAction(action, to: target, from: download, for: nil) {
+                note("export action not handled", failure: true)
+            }
+        }
+        var exportVerified = false
+        step(7.8) {
+            guard let sheet = (navigation.presentedViewController ?? navigation.topViewController?.presentedViewController) as? UIAlertController,
+                  sheet.actions.compactMap({ $0.title }) == ["Сохранить в «Фото»", "Сохранить в «Файлы»", "Поделиться…", "Отмена"] else {
+                note("export menu", failure: true); return
+            }
+            exportVerified = true
+            sheet.dismiss(animated: true)
+        }
+        step(8.9) {
+            guard navigation.viewControllers.count == 3 else { note("detail", failure: true); return }
+            window.overrideUserInterfaceStyle = .light
+            navigation.popViewController(animated: true)
+        }
+        step(10.2) {
+            let client = AvaCallClient.shared
+            let contact = AvaWire.Contact(id: "ava-test", key: "fixture")
+            let call = AvaCallClient.Call(uuid: UUID(), peer: contact, video: false, caller: true, code: "4261 7503")
+            call.accepted = true
+            call.connectedAt = Date(timeIntervalSinceNow: -44)
+            let screen = AvaCallScreen(client: client, call: call)
+            screen.modalPresentationStyle = .fullScreen
+            navigation.present(screen, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { screen.ended("Звонок завершён") }
+        }
+        step(14.2) {
+            guard navigation.topViewController is AvaRecordList, navigation.presentedViewController == nil else {
+                note("return to archive", failure: true); return
+            }
+            navigation.popViewController(animated: true)
+        }
+        func enter(_ controller: UITableViewController?, _ section: Int, _ row: Int, _ label: String) {
+            guard let controller, navigation.topViewController === controller, controller.tableView.numberOfSections > section,
+                  controller.tableView.numberOfRows(inSection: section) > row else { note(label, failure: true); return }
+            controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: row, section: section))
+        }
+        step(15.4) { enter(panel, 1, 2, "rules") }
+        step(16.6) {
+            guard let rules = navigation.topViewController as? AvaAdvancedSettings else { note("no rules", failure: true); return }
+            rules.tableView.scrollToRow(at: IndexPath(row: 4, section: 3), at: .bottom, animated: true)
+        }
+        step(17.8) { enter(navigation.topViewController as? AvaAdvancedSettings, 2, 1, "cellular") }
+        step(19.0) {
+            guard let types = navigation.topViewController as? AvaAdvancedSettings,
+                  types.tableView.numberOfRows(inSection: 1) == 8 else { note("formats", failure: true); return }
+            enter(types, 0, 1, "disable all")
+            guard self.fixture.options.resolved(.account).types(.mobile).isEmpty,
+                  self.fixture.options.resolved(.account).types(.wifi).count == 8 else { note("mobile leaked into wifi", failure: true); return }
+            types.tableView.scrollToRow(at: IndexPath(row: 0, section: 2), at: .bottom, animated: true)
+        }
+        step(20.3) { navigation.popViewController(animated: true) }
+        step(21.5) { enter(navigation.topViewController as? AvaAdvancedSettings, 3, 4, "exceptions") }
+        step(22.7) { enter(navigation.topViewController as? AvaAdvancedSettings, 1, 0, "peer rule") }
+        step(23.9) {
+            guard navigation.topViewController?.title == "Правила чата" else { note("chat rules", failure: true); return }
+            window.overrideUserInterfaceStyle = .dark
+            navigation.popToRootViewController(animated: true)
+        }
+        step(25.1) { enter(panel, 2, 0, "ghost") }
+        step(26.4) {
+            guard navigation.topViewController?.title == "Режим призрака" else { note("ghost page", failure: true); return }
+            navigation.popViewController(animated: true)
+        }
+        step(27.5) { enter(panel, 2, 1, "media") }
+        step(28.7) {
+            guard let media = navigation.topViewController as? AvaAdvancedSettings, media.title == "Медиа и снимки" else {
+                note("media page", failure: true); return
+            }
+            media.tableView.scrollToRow(at: IndexPath(row: 2, section: 3), at: .bottom, animated: true)
+        }
+        step(30.0) { navigation.popToRootViewController(animated: true) }
+        step(31.3) {
+            func finish(attempt: Int) {
+                if navigation.presentedViewController != nil && attempt < 16 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finish(attempt: attempt + 1) }
+                    return
+                }
+                let success = !failed && exportVerified && navigation.viewControllers.count == 1 &&
+                    navigation.topViewController === panel && navigation.presentedViewController == nil
+                note("return to settings", failure: !success)
+                let url = directory.appendingPathComponent(success ? "qa-ok" : "qa-failed")
+                try? Data("panels-archive-export-call-rules-privacy".utf8).write(to: url, options: .atomic)
+            }
+            finish(attempt: 0)
+        }
+        let sequence = steps
+        func run(_ index: Int) {
+            guard index < sequence.count else { return }
+            let delay = sequence[index].0 - (index == 0 ? 0 : sequence[index - 1].0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                note("before step \(index + 1)")
+                sequence[index].1()
+                run(index + 1)
+            }
+        }
+        DispatchQueue.main.async { run(0) }
+    }
+}
