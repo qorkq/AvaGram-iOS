@@ -21,11 +21,13 @@ rule=build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl
 td_rule=third-party/td/build-td-bazel.sh
 cp "$td_rule" "$work/build-td-bazel.sh"
 cp "$rule" "$work/ios_rules.bzl"
+cp versions.json "$work/versions.json"
 cp .bazelrc "$work/bazelrc"
 cp build-system/Make/Make.py "$work/Make.py"
 cleanup() {
   cp "$work/build-td-bazel.sh" "$td_rule"
   cp "$work/ios_rules.bzl" "$rule"
+  cp "$work/versions.json" versions.json
   cp "$work/bazelrc" .bazelrc
   cp "$work/Make.py" build-system/Make/Make.py
   rm -f build-input/configuration-repository/variables.bzl
@@ -69,7 +71,22 @@ build --host_copt=-g0
 build --@build_bazel_rules_swift//swift:copt=-gnone
 
 EOF
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+if [[ "${AVAGRAM_INTEL_FALLBACK:-}" == 1 ]]; then
+  [[ "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 ]] || exit 2
+  python3 - "$configuration" <<'PYINTEL'
+import json, sys
+from pathlib import Path
+p = Path("versions.json")
+values = json.loads(p.read_bytes())
+if values["bazel"] != "9.2.0:dd466352a3e4d3581b8898740ee1ff208866ccbe25f8d367c5dcb950219587e6":
+    sys.exit("Review the Bazel checksums after updating Telegram")
+# Official bazelbuild release digest for the Intel host tool. The IPA still targets iPhone arm64.
+values["bazel"] = "9.2.0:14c9bcb01303b38192e0e2895051c1bcf19bf89d7e416f5aeeeb48b6b624cfbf"
+p.write_text(json.dumps(values))
+if sys.argv[1] != "release_arm64":
+    sys.exit("Use Xcode 27 for the simulator")
+PYINTEL
+elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   # The standard ARM runner has 3 cores and 7 GiB of RAM.
   cat >>.bazelrc <<'EOF'
 build --jobs=3
@@ -84,7 +101,8 @@ xcode_version=$(xcodebuild -version)
 case "$xcode_version" in
   "Xcode 27.1"$'\n'*) ;;
   "Xcode 27."*) flags+=(--overrideXcodeVersion) ;;
-  *) echo "Xcode 27 is required." >&2; exit 1 ;;
+  "Xcode 26.6"*) [[ "${AVAGRAM_INTEL_FALLBACK:-}" == 1 ]] || exit 1; flags+=(--overrideXcodeVersion) ;;
+  *) echo "Unexpected Xcode version." >&2; exit 1 ;;
 esac
 target_args=()
 if [[ "${3:-}" == td ]]; then
