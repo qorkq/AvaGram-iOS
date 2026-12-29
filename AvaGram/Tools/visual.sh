@@ -17,7 +17,7 @@ arch=$(uname -m)
 case "$arch" in arm64|x86_64) ;; *) echo "Unsupported simulator host" >&2; exit 2 ;; esac
 slice=$(find AvaGram/RTC/LiveKitWebRTC.xcframework -maxdepth 1 -name 'ios-*-simulator' -type d | head -1)
 test -d "$slice"
-xcrun lipo -verify_arch "$arch" "$slice/LiveKitWebRTC.framework/LiveKitWebRTC"
+xcrun lipo "$slice/LiveKitWebRTC.framework/LiveKitWebRTC" -verify_arch "$arch"
 app="$work/AvaGramVisual.app"
 bundle=com.example.AvaGram.VisualChecks
 mkdir -p "$output" "$app/Frameworks"
