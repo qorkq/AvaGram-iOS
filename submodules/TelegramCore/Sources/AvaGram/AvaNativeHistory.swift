@@ -83,22 +83,55 @@ private final class AvaInlineResource: LocalFileMediaResource, ScopedLocalMediaR
 public extension AvaDeletedMessageAttribute {
     /// Build a projection only. Formatting and native file attributes are restored,
     /// while network-backed actions, buttons, authorship claims and cloud access hashes are omitted.
-    func displayContent(includeSender: Bool = false) -> (text: String, attributes: [MessageAttribute], media: [Media], tags: MessageTags) {
+    func displayContent(includeSender: Bool = false) -> (text: String, attributes: [MessageAttribute], media: [Media], tags: MessageTags, associatedMedia: [MediaId: Media]) {
         var attributes: [MessageAttribute] = [self]
-        guard let row = record, let archive else { return ("Удалено", attributes, [], []) }
+        guard let row = record, let archive else { return ("Удалено", attributes, [], [], [:]) }
         if row.viewOnce {
             let text = row.latest.attachments.isEmpty ? row.latest.text : row.concealedCopy.latest.text
-            return ("①  " + text, attributes, [], [])
+            return ("①  " + text, attributes, [], [], [:])
         }
         let revision = row.latest
         var text = revision.text
+        // TextFormat matches custom emoji by the document id. The file itself
+        // is backed exclusively by the protected local vault, with no access hash.
+        var associatedMedia: [MediaId: Media] = [:]
+        for item in revision.emojiFiles ?? [] {
+            guard let fileId = item.emojiFileId, let size = item.bytes, size > 0 else { continue }
+            let mediaId = MediaId(namespace: Namespaces.Media.CloudFile, id: fileId)
+            let resource = AvaInlineResource(archive: archive, key: row.key, item: item, id: item.localId ?? fileId)
+            let dimensions = PixelDimensions(width: max(1, item.width ?? 100), height: max(1, item.height ?? 100))
+            let mime = item.mimeType ?? "image/webp"
+            let name = mime == "video/webm" ? "emoji.webm" : mime == "application/x-tgsticker" ? "emoji.tgs" : "emoji.webp"
+            var fields: [TelegramMediaFileAttribute] = [
+                .FileName(fileName: name), .ImageSize(size: dimensions),
+                .CustomEmoji(isPremium: item.emojiPremium ?? true, isSingleColor: item.emojiSingleColor ?? false,
+                             alt: item.stickerEmoji ?? "✨", packReference: nil)
+            ]
+            if mime == "video/webm" {
+                fields.append(.Video(duration: 1, size: dimensions, flags: [], preloadSize: nil, coverTime: nil, videoCodec: nil))
+            }
+            associatedMedia[mediaId] = TelegramMediaFile(fileId: mediaId, partialReference: nil, resource: resource,
+                previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: item.tinyPreview, mimeType: mime,
+                size: size, attributes: fields, alternativeRepresentations: [])
+        }
         if let encoded = revision.entities, let entities = try? JSONDecoder().decode([MessageTextEntity].self, from: encoded) {
             let count = text.utf16.count
-            let safe = entities.filter { entity in
-                guard entity.range.lowerBound >= 0, entity.range.upperBound <= count else { return false }
+            var safe: [MessageTextEntity] = []
+            for entity in entities {
+                guard !entity.range.isEmpty, entity.range.lowerBound >= 0, entity.range.upperBound <= count,
+                      let range = Range(NSRange(location: entity.range.lowerBound, length: entity.range.count), in: text) else { continue }
                 switch entity.type {
-                case .Bold, .Italic, .Code, .Pre, .Underline, .Strikethrough, .BlockQuote, .Spoiler: return true
-                default: return false
+                case .Bold, .Italic, .Code, .Pre, .Underline, .Strikethrough, .BlockQuote, .Spoiler:
+                    safe.append(entity)
+                case let .CustomEmoji(_, fileId):
+                    if associatedMedia[MediaId(namespace: Namespaces.Media.CloudFile, id: fileId)] != nil {
+                        safe.append(MessageTextEntity(range: entity.range, type: .CustomEmoji(stickerPack: nil, fileId: fileId)))
+                    } else if text[range] == "\u{fffc}" {
+                        // Only the object placeholder has no Unicode fallback.
+                        // Keep the UTF-16 length stable for the following ranges.
+                        text.replaceSubrange(range, with: "⭐")
+                    }
+                default: break
                 }
             }
             if !safe.isEmpty { attributes.append(TextEntitiesMessageAttribute(entities: safe)) }
@@ -154,6 +187,6 @@ public extension AvaDeletedMessageAttribute {
                 media.append(file)
             }
         }
-        return (text, attributes, media, tags)
+        return (text, attributes, media, tags, associatedMedia)
     }
 }

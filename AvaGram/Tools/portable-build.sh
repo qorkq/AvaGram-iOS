@@ -47,8 +47,8 @@ export AVAGRAM_BUILD_NUMBER="$((80000 + 10#$number))"
 
 # Xcode can provide a metal launcher even when the optional compiler is absent.
 # Exercise the same device target as Telegram's camera shaders before fetching
-# the full source tree. Only install Apple components on disposable CM workers.
-if [[ "$mode" != td && -n "${CM_BUILD_ID:-}" ]]; then
+# the full source tree. Only install Apple components on disposable hosted workers.
+if [[ "$mode" != td && ( -n "${CM_BUILD_ID:-}" || "${GITHUB_ACTIONS:-}" == true ) ]]; then
   cat >"$scratch/probe.metal" <<'METAL'
 #include <metal_stdlib>
 using namespace metal;
@@ -63,7 +63,7 @@ METAL
     test -s "$scratch/probe.metallib"
   }
   if ! check_metal >/dev/null 2>&1; then
-    echo "Installing the Apple Metal Toolchain on the Codemagic worker."
+    echo "Installing the Apple Metal Toolchain on the build worker."
     if ! xcodebuild -downloadComponent metalToolchain 2>&1 | tee "$scratch/metal-download.log"; then
       echo "Retrying the Apple component download once."
       sleep 5

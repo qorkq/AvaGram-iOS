@@ -1005,7 +1005,8 @@ private func avaMergeDeletedHistory(entries: inout [ChatHistoryEntry], rows: [Av
         let display = marker.displayContent(includeSender: needsAuthor)
         // Preserve the bubble's identity, but ensure both a deletion and the
         // change from a pending one-time copy to a ready link reconfigure it.
-        let contentVersion = row.viewOnce ? UInt32(truncatingIfNeeded: display.text.hashValue) : UInt32(row.latest.attachments.filter(\.isStored).count)
+        let contentVersion = row.viewOnce ? UInt32(truncatingIfNeeded: display.text.hashValue)
+            : UInt32(row.latest.attachments.filter(\.isStored).count) &+ (UInt32(display.associatedMedia.count) << 12)
         let local = Message(
             stableId: stableId, stableVersion: 0x80000000 | contentVersion,
             id: MessageId(peerId: peerId, namespace: Namespaces.Message.Local, id: Int32.min &+ row.key.number),
@@ -1014,7 +1015,7 @@ private func avaMergeDeletedHistory(entries: inout [ChatHistoryEntry], rows: [Av
             forwardInfo: nil, author: author,
             text: display.text,
             attributes: display.attributes, media: display.media, peers: peers, associatedMessages: SimpleDictionary<MessageId, Message>(),
-            associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:]
+            associatedMessageIds: [], associatedMedia: display.associatedMedia, associatedThreadInfo: nil, associatedStories: [:]
         )
         let attributes = ChatMessageEntryAttributes(rank: nil, isContact: false, contentTypeHint: .generic, updatingMedia: nil,
                                                     isPlaying: false, isCentered: false, authorStoryStats: nil,

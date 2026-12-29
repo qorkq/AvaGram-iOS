@@ -69,6 +69,14 @@ build --host_copt=-g0
 build --@build_bazel_rules_swift//swift:copt=-gnone
 
 EOF
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  # The standard ARM runner has 3 cores and 7 GiB of RAM.
+  cat >>.bazelrc <<'EOF'
+build --jobs=3
+build --local_resources=memory=5500
+build --worker_max_instances=1
+EOF
+fi
 build_number="${AVAGRAM_BUILD_NUMBER:-$((70000 + ${GITHUB_RUN_NUMBER:-1}))}"
 [[ "$build_number" =~ ^[0-9]{1,9}$ ]] || { echo "Invalid build number." >&2; exit 2; }
 flags=()

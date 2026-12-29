@@ -25,6 +25,9 @@ public struct AvaAttachment: Codable, Equatable, Sendable {
     public var stickerEmoji: String?
     public var tinyPreview: Data?
     public var localId: Int64?
+    public var emojiFileId: Int64?
+    public var emojiPremium: Bool?
+    public var emojiSingleColor: Bool?
     public var durationText: String? {
         guard let duration, duration > 0 else { return nil }
         return String(format: "%d:%02d", duration / 60, duration % 60)
@@ -37,6 +40,20 @@ public struct AvaRevision: Codable, Equatable, Sendable {
     public let editedAt: Int32
     public var attachments: [AvaAttachment]
     public var entities: Data?
+    // Inline emoji are text resources. Keep them out of the media gallery,
+    // message attachment count, download menu and document/album layout.
+    public var emojiFiles: [AvaAttachment]?
+    var allResources: [AvaAttachment] { attachments + (emojiFiles ?? []) }
+
+    mutating func setBytes(_ value: Int64?, resource: String) {
+        for index in attachments.indices where attachments[index].resource == resource {
+            attachments[index].bytes = value
+        }
+        if var emojiFiles {
+            for index in emojiFiles.indices where emojiFiles[index].resource == resource { emojiFiles[index].bytes = value }
+            self.emojiFiles = emojiFiles
+        }
+    }
 }
 
 public enum AvaPhotoState: String, Codable, Equatable, Sendable {
@@ -89,7 +106,7 @@ public struct AvaRecord: Codable, Equatable, Sendable {
     var resources: [String: Int64] {
         var sizes: [String: Int64] = [:]
         for version in versions {
-            for item in version.attachments {
+            for item in version.allResources {
                 if let bytes = item.bytes { sizes[item.resource] = bytes }
             }
         }
@@ -263,14 +280,13 @@ final class AvaVault {
                 continue
             }
             for i in row.versions.indices {
-                for j in row.versions[i].attachments.indices {
-                    let item = row.versions[i].attachments[j]
+                for item in row.versions[i].allResources {
                     if item.isStored {
                         let blob = blobURL(row.key, resource: item.resource)
                         if fm.fileExists(atPath: blob.path) {
                             referenced.insert(blob.lastPathComponent)
                         } else {
-                            row.versions[i].attachments[j].bytes = nil
+                            row.versions[i].setBytes(nil, resource: item.resource)
                         }
                     }
                 }
@@ -372,13 +388,27 @@ final class AvaVault {
                 incoming.attachments[index].localId = original.localId ?? incoming.attachments[index].localId
             }
         }
+        if var files = incoming.emojiFiles {
+            for index in files.indices {
+                let key = files[index].resource
+                files[index].bytes = saved[key]
+                if let original = current.emojiFiles?.first(where: { $0.resource == key }) {
+                    files[index].localId = original.localId ?? files[index].localId
+                }
+            }
+            incoming.emojiFiles = files
+        }
         if current.text == incoming.text && current.entities == incoming.entities && current.attachments.map(\.resource) == incoming.attachments.map(\.resource) {
             // Identical content can carry a newer server edit time. Persist that
             // boundary without adding a duplicate edit, dropping the local media
             // identity, or extending the retention period on a passive refresh.
-            guard routingChanged || incoming.editedAt > current.editedAt else { return false }
+            var merged = current.emojiFiles ?? []
+            for item in incoming.emojiFiles ?? [] where !merged.contains(where: { $0.emojiFileId == item.emojiFileId }) {
+                merged.append(item)
+            }
+            guard routingChanged || incoming.editedAt > current.editedAt || merged.count != (current.emojiFiles?.count ?? 0) else { return false }
             row.versions[row.versions.count - 1] = AvaRevision(text: current.text, editedAt: incoming.editedAt,
-                                                               attachments: current.attachments, entities: current.entities)
+                attachments: current.attachments, entities: current.entities, emojiFiles: merged.isEmpty ? nil : merged)
             try persist(row)
             return true
         }
@@ -394,6 +424,26 @@ final class AvaVault {
         row.capturedAt = value.capturedAt
         try persist(row)
         return true
+    }
+
+    /// Inline sticker metadata may arrive after an edit or after remote
+    /// deletion. Update matching revisions in place without inventing an edit.
+    func linkEmoji(_ id: AvaMessageKey, entities: Data, files: [AvaAttachment]) throws -> Bool {
+        guard var row = rows[id], !row.viewOnce else { return false }
+        let sizes = row.resources
+        var changed = false
+        for index in row.versions.indices where row.versions[index].entities == entities {
+            var known = row.versions[index].emojiFiles ?? []
+            for var file in files {
+                guard let emojiId = file.emojiFileId, !known.contains(where: { $0.emojiFileId == emojiId }) else { continue }
+                file.bytes = sizes[file.resource]
+                known.append(file)
+                changed = true
+            }
+            if !known.isEmpty { row.versions[index].emojiFiles = known }
+        }
+        if changed { try persist(row) }
+        return changed
     }
 
     /// Read and authenticate the complete original on the vault queue before
@@ -426,7 +476,7 @@ final class AvaVault {
 
     /// Encrypt bounded chunks directly from MediaBox. A partial input is never marked as a saved attachment.
     func importMedia(_ id: AvaMessageKey, resource: String, length: Int64, read: (Int64, Int) throws -> Data?) throws {
-        guard var row = rows[id], row.versions.contains(where: { $0.attachments.contains(where: { $0.resource == resource }) }) else { throw Failure.missing }
+        guard var row = rows[id], row.versions.contains(where: { $0.allResources.contains(where: { $0.resource == resource }) }) else { throw Failure.missing }
         if row.resources[resource] != nil { return }
         guard length > 0 && length <= Self.maxFileSize else { throw Failure.tooLarge }
         let url = blobURL(id, resource: resource)
@@ -449,9 +499,7 @@ final class AvaVault {
         if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
         try fm.moveItem(at: tmp, to: url)
         for i in row.versions.indices {
-            for j in row.versions[i].attachments.indices where row.versions[i].attachments[j].resource == resource {
-                row.versions[i].attachments[j].bytes = length
-            }
+            row.versions[i].setBytes(length, resource: resource)
         }
         do { try persist(row) } catch { try? fm.removeItem(at: url); throw error }
     }

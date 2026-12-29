@@ -72,6 +72,6 @@ def configure(work):
 
 if __name__ == "__main__":
     command, folder = sys.argv[1:]
-    if not os.environ.get("CM_BUILD_ID") or not re.fullmatch(r"/private/tmp/avagram-build\.[a-zA-Z0-9]{8}", folder):
-        sys.exit("Use a disposable Codemagic build directory.")
+    if not (os.environ.get("CM_BUILD_ID") or os.environ.get("GITHUB_ACTIONS") == "true") or not re.fullmatch(r"/private/tmp/avagram-build\.[a-zA-Z0-9]{8}", folder):
+        sys.exit("Use a disposable hosted build directory.")
     {"extract": extract, "configure": configure}[command](Path(folder))

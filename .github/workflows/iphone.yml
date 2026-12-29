@@ -1,0 +1,87 @@
+name: iOS client
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Device template or on-device UI code in an isolated simulator
+        type: choice
+        options: [ipa, chat]
+        required: true
+      recipient:
+        description: Base64 of a public X.509 recipient certificate for the device template. Never enter private keys.
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 345
+    env:
+      TARGET: ${{ inputs.target }}
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check Xcode and build host
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list runtimes | grep -E '^iOS ' || true
+          df -h "$RUNNER_TEMP"
+      - name: Check the recipient certificate
+        if: inputs.target == 'ipa'
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: |
+          set -eu
+          printf %s "$RECIPIENT" | base64 -D > "$RUNNER_TEMP/receipt.pem"
+          tool=/opt/homebrew/opt/openssl@3/bin/openssl
+          test -x "$tool" || tool="$(command -v openssl)"
+          "$tool" x509 -in "$RUNNER_TEMP/receipt.pem" -checkend 21600 -noout
+          printf %s test | "$tool" cms -encrypt -binary -aes-256-gcm -outform DER -out "$RUNNER_TEMP/probe.cms" -recip "$RUNNER_TEMP/receipt.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          echo "CMS=$tool" >> "$GITHUB_ENV"
+      - name: Compile the pinned client using public placeholders
+        env:
+          API_ID: "1"
+          API_HASH: "00000000000000000000000000000000"
+        run: |
+          set -eu
+          export PROJECT_BUILD_NUMBER="$((200+GITHUB_RUN_NUMBER))"
+          AvaGram/Tools/portable-build.sh "$TARGET" "$RUNNER_TEMP/output"
+      - name: Encrypt the generic device template for local setup
+        if: inputs.target == 'ipa'
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/output"
+          shasum -a 256 -c SHA256SUMS
+          "$CMS" cms -encrypt -binary -aes-256-gcm -outform DER -in AvaGram-unsigned.ipa -out "$RUNNER_TEMP/device.cms" -recip "$RUNNER_TEMP/receipt.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$RUNNER_TEMP/device.cms"
+      - name: Save only the encrypted template and its checksum
+        if: inputs.target == 'ipa'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: iPhone-template
+          path: |
+            ${{ runner.temp }}/device.cms
+            ${{ runner.temp }}/output/SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Publish only synthetic chat evidence
+        if: always() && inputs.target == 'chat'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Simulator-chat
+          path: |
+            ${{ runner.temp }}/output/preview.mp4
+            ${{ runner.temp }}/output/*.png
+            ${{ runner.temp }}/output/phases.log
+          retention-days: 1
+          if-no-files-found: warn
+          compression-level: 0

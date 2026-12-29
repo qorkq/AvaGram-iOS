@@ -59,6 +59,8 @@ public final class AvaArchive: AvaArchiveAccess {
     private var watchOrder: [String] = []
     private var previewFolders: [AvaMessageKey: URL] = [:]
     private var observed: [AvaMessageKey: (UInt32, Date)] = [:]
+    private var emojiRequests: [AvaMessageKey: Date] = [:]
+    private var emojiLookup = DisposableSet()
     private var lastTrim = Date.distantPast
     private var notificationPending = false
     private var isLocked = false
@@ -114,6 +116,7 @@ public final class AvaArchive: AvaArchiveAccess {
     deinit {
         observer.dispose()
         networkObserver.dispose()
+        emojiLookup.dispose()
         for disposable in active.values { disposable.dispose() }
         for disposable in watching.values { disposable.dispose() }
         try? FileManager.default.removeItem(at: previewRoot)
@@ -387,7 +390,7 @@ public final class AvaArchive: AvaArchiveAccess {
                     guard !text.isEmpty || !jobs.isEmpty else { continue }
                     let editStamp = message.attributes.compactMap { ($0 as? EditedMessageAttribute)?.date }.max() ?? message.timestamp
                     var revision = AvaRevision(text: text, editedAt: editStamp, attachments: jobs.map(\.item))
-                    if !text.isEmpty, text == message.text, let formatting = message.attributes.compactMap({ $0 as? TextEntitiesMessageAttribute }).first {
+                    if !message.text.isEmpty, text.hasPrefix(message.text), let formatting = message.attributes.compactMap({ $0 as? TextEntitiesMessageAttribute }).first {
                         let encoder = JSONEncoder()
                         encoder.outputFormatting = [.sortedKeys]
                         revision.entities = try? encoder.encode(formatting.entities)
@@ -408,6 +411,10 @@ public final class AvaArchive: AvaArchiveAccess {
                                 return result
                             }
                         }
+                    }
+                    if let encoded = revision.entities, !opened, !automatic {
+                        self.preserveEmoji(key: key, entities: encoded, peer: peerId, source: Self.chatKind(peerId, peer: peer),
+                            sentAt: message.timestamp, associated: message.associatedMedia, page: page, vault: vault)
                     }
                     guard let saved = vault.record(key), saved.removedAt == nil, !saved.keptPhoto else { continue }
                     let stored = saved.resources
@@ -550,10 +557,107 @@ public final class AvaArchive: AvaArchiveAccess {
         }
     }
 
+    /// Inline emoji belong to their text ranges. Preserve a local file once
+    /// per document and message, even when it occurs more than once in a caption.
+    private func preserveEmoji(key: AvaMessageKey, entities: Data, peer: PeerId, source: AvaChatKind, sentAt: Int32,
+                               associated: [MediaId: Media], page: Bool, vault: AvaVault) {
+        guard let formatted = try? JSONDecoder().decode([MessageTextEntity].self, from: entities),
+              let row = vault.record(key), !row.viewOnce,
+              let version = row.versions.last(where: { $0.entities == entities }) else { return }
+        var ids = Set<Int64>()
+        for entity in formatted {
+            if case let .CustomEmoji(_, fileId) = entity.type { ids.insert(fileId) }
+        }
+        for item in version.emojiFiles ?? [] where item.isStored {
+            if let id = item.emojiFileId { ids.remove(id) }
+        }
+        guard !ids.isEmpty else { return }
+        var known: [TelegramMediaFile] = []
+        var missing: [Int64] = []
+        for id in ids.sorted() {
+            if let file = associated[MediaId(namespace: Namespaces.Media.CloudFile, id: id)] as? TelegramMediaFile {
+                known.append(file)
+            } else { missing.append(id) }
+        }
+        if !known.isEmpty {
+            saveEmojiFiles(known, key: key, entities: entities, peer: peer, source: source, sentAt: sentAt, page: page, vault: vault)
+        }
+        guard !missing.isEmpty, let account else { return }
+        if let date = emojiRequests[key], Date().timeIntervalSince(date) < 30 { return }
+        if emojiRequests.count >= 2048 { emojiRequests.removeAll(keepingCapacity: true) }
+        emojiRequests[key] = Date()
+        let current = options
+        let rule = current.resolved(.chat(key.peer, source))
+        let allowNetwork = current.download && connection.map { rule.allowsFetch(.sticker, on: $0, bytes: 1) } == true
+        let result = allowNetwork
+            ? _internal_resolveInlineStickers(postbox: account.postbox, network: account.network, fileIds: missing)
+            : _internal_resolveInlineStickersLocal(postbox: account.postbox, fileIds: missing)
+        let token = MetaDisposable()
+        emojiLookup.add(token)
+        token.set((result |> take(1)).start(next: { [weak self, weak vault, weak token] files in
+            self?.queue.async { [weak self, weak vault, weak token] in
+                guard let self, let token else { return }
+                self.emojiLookup.remove(token)
+                guard let vault, self.storage === vault, self.options.includes(key.peer, kind: source) else { return }
+                self.saveEmojiFiles(Array(files.values), key: key, entities: entities, peer: peer, source: source,
+                    sentAt: sentAt, page: page, vault: vault)
+            }
+        }))
+    }
+
+    private func saveEmojiFiles(_ files: [TelegramMediaFile], key: AvaMessageKey, entities: Data, peer: PeerId,
+                                source: AvaChatKind, sentAt: Int32, page: Bool, vault: AvaVault) {
+        guard let version = vault.record(key)?.versions.last(where: { $0.entities == entities }),
+              options.resolved(.chat(key.peer, source)).saveText != false else { return }
+        let jobs: [Job] = files.compactMap { file in
+            guard file.isCustomEmoji else { return nil }
+            let fileId = file.fileId.id
+            var alt = "✨", premium = true, singleColor = false
+            var width: Int32 = 100, height: Int32 = 100
+            for field in file.attributes {
+                switch field {
+                case let .CustomEmoji(isPremium, isSingleColor, text, _):
+                    alt = text
+                    premium = isPremium
+                    singleColor = isSingleColor || file.isCustomTemplateEmoji
+                case let .ImageSize(size): width = size.width; height = size.height
+                default: break
+                }
+            }
+            let existing = version.emojiFiles?.first(where: { $0.emojiFileId == fileId })
+            if existing?.isStored == true { return nil }
+            let resource = file.resource
+            let item = existing ?? AvaAttachment(resource: "emoji/\(fileId)", name: "emoji", kind: "Стикер",
+                mimeType: file.mimeType, width: width, height: height, stickerEmoji: alt,
+                tinyPreview: file.immediateThumbnailData, localId: Int64.random(in: 1 ... Int64.max),
+                emojiFileId: fileId, emojiPremium: premium, emojiSingleColor: singleColor)
+            let reference = AnyMediaReference.standalone(media: file).resourceReference(resource)
+            return Job(id: key, peer: peer, reference: reference, contentType: MediaResourceUserContentType(file: file),
+                       item: item, length: file.size ?? resource.size, source: source, sentAt: sentAt, page: page)
+        }
+        guard !jobs.isEmpty else { return }
+        do {
+            var changed = try vault.linkEmoji(key, entities: entities, files: jobs.map(\.item))
+            for job in jobs {
+                if let path = box.completedResourceStoragePath(job.reference.resource), let reader = MediaBoxContent.reader(path: path),
+                   (try? store(job, reader: reader, vault: vault)) != nil {
+                    changed = true
+                    stopWatching(job.tag)
+                } else {
+                    if canFetch(job) { enqueue(job) }
+                    observeDownload(job)
+                }
+            }
+            if changed { notify() }
+        } catch { emojiRequests[key] = nil }
+    }
+
     private func store(_ job: Job, reader: MediaBoxFileReader, vault: AvaVault) throws {
         let current = options
+        let rule = current.resolved(.chat(job.id.peer, job.source))
+        let allowed = job.item.emojiFileId == nil ? rule.keeps(job.kind) : rule.saveText != false
         guard current.includes(job.id.peer, kind: job.source),
-              job.opened ? current.allowViewOnce : current.resolved(.chat(job.id.peer, job.source)).keeps(job.kind),
+              job.opened ? current.allowViewOnce : allowed,
               vault.record(job.id)?.photoState == .held || reader.contentSize <= Int64(current.megabytes) * 1_048_576
         else { throw AvaVault.Failure.missing }
         if let free = try? root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
@@ -606,7 +710,7 @@ public final class AvaArchive: AvaArchiveAccess {
         guard current.download, let connection else { return false }
         let rule = current.resolved(.chat(job.id.peer, job.source))
         return rule.allowsFetch(job.kind, on: connection, bytes: job.length)
-            && rule.shouldFetch(showingPage: job.page, age: Date().timeIntervalSince1970 - Double(job.sentAt))
+            && (job.item.emojiFileId != nil || rule.shouldFetch(showingPage: job.page, age: Date().timeIntervalSince1970 - Double(job.sentAt)))
     }
 
     /// Check the new network before starting the next transfer and cancel any
@@ -668,6 +772,9 @@ public final class AvaArchive: AvaArchiveAccess {
     }
 
     private func cancelDownloads() {
+        emojiLookup.dispose()
+        emojiLookup = DisposableSet()
+        emojiRequests.removeAll()
         for disposable in watching.values { disposable.dispose() }
         watching.removeAll()
         watchOrder.removeAll()
@@ -720,7 +827,16 @@ public final class AvaArchive: AvaArchiveAccess {
                         return
                     }
                     try? self.trim(storage)
-                    subscriber.putNext(storage.deleted(peer: peer.toInt64(), options: self.options))
+                    let rows = storage.deleted(peer: peer.toInt64(), options: self.options)
+                    subscriber.putNext(rows)
+                    // Also recover previously archived formatting from builds that
+                    // stored the entity ids but not the associated emoji documents.
+                    for row in rows where !row.viewOnce {
+                        guard let entities = row.latest.entities, let source = row.chatKind,
+                              self.emojiRequests[row.key] == nil else { continue }
+                        self.preserveEmoji(key: row.key, entities: entities, peer: peer, source: source, sentAt: row.sentAt,
+                                           associated: [:], page: true, vault: storage)
+                    }
                 }
             }
             let center = NotificationCenter.default
