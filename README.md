@@ -10,7 +10,7 @@ The archive runs on the device. It cannot recover messages it never received or 
 
 The workflows run manually on the public repository's main branch. The client workflow uses placeholder credentials, has read-only repository permissions and requires no Apple account. A device build produces an unsigned, encrypted template. The full client requires the iOS 27 SDK. Xcode 26 runners are reserved for the standalone settings preview. A simulator build runs the chat with synthetic fixtures and a disposable account. No test account, launch hook or chat fixture is built into the device app.
 
-Run `bash AvaGram/Tools/device-test.sh` on macOS to check archive, media and call state. Run `python3 -B AvaGram/Tests/personalize_test.py` with OpenSSL 3 available for offline packaging tests.
+Run `bash AvaGram/Tools/device-test.sh` on macOS to check archive, media and call state. Run `python3 -B AvaGram/Tests/personalize_test.py` with OpenSSL 3 available for offline packaging tests. Run `python3 -B AvaGram/Tests/runtime_config_test.py` on a Mac to verify that the app reads the packaged configuration. It uses synthetic data without contacting Telegram or a calling service.
 
 ### Prepare a device template on a Mac
 
