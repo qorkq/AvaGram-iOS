@@ -67,10 +67,10 @@ with zipfile.ZipFile(src) as z, tempfile.TemporaryDirectory() as work:
     if local is not None:
         # Local parameters stay in Info.plist. A binary containing the
         # user's host instead of the placeholder did not use this workflow.
-        from personalize import validate
+        from personalize import SERVER_PROOF_BUILD, validate
         assert isinstance(local, dict)
         assert validate(str(local.get("AppId")), local.get("AppHash"), local.get("CallHost"), local.get("CallServerKey")) == local
-        if b"CallServerKey" in raw:
+        if int(info["CFBundleVersion"]) >= SERVER_PROOF_BUILD:
             assert local.get("CallServerKey"), "Missing AvaCall deployment public key"
         assert b"calls.example.invalid" in raw
         assert any(b"AvaGramLocal" in z.read(exe) and b"AppHash" in z.read(exe) for exe in executables), "Missing local app configuration"

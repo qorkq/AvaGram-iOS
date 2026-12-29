@@ -132,7 +132,15 @@ class SetupTests(unittest.TestCase):
         self.assertFalse((self.root / "out").exists())
         (self.root / "unavailable").rename(saved)
         result = subprocess.run(check, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"avacall.pub", result.stderr + result.stdout)
+        self.assertFalse((self.root / "out").exists())
+        pin = "A" * 42 + "E"
+        (self.root / "avacall.pub").write_text(pin + "\n", encoding="ascii")
+        result = subprocess.run(check, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(self.root / "out/AvaGram-80463.ipa") as image:
+            self.assertEqual(plistlib.loads(image.read(app.INFO))["AvaGramLocal"]["CallServerKey"], pin)
         self.assertNotIn(self.settings["AppHash"].encode(), result.stdout + result.stderr)
         self.assertNotIn(str(self.settings["AppId"]).encode(), result.stdout + result.stderr)
         self.assertTrue((self.root / "out/AvaGram-80463.ipa").is_file())

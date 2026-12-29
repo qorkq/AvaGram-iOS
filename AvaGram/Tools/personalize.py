@@ -26,6 +26,7 @@ CALL_HOST = "calls.example.invalid"
 PRODUCT = "Payload/Telegram.app/"
 INFO = PRODUCT + "Info.plist"
 TEMPLATE = "AvaGram-unsigned.ipa"
+SERVER_PROOF_BUILD = 80214
 
 
 class SetupError(Exception):
@@ -240,11 +241,10 @@ def main():
         settings = read_config(args.keys) if (args.keys / "telegram.cms").exists() else ask()
         if args.call_host is not None:
             settings["CallHost"] = args.call_host
-        # Older templates have no server proof protocol. Keep their configuration unchanged.
-        with zipfile.ZipFile(source) as ipa:
-            if any(b"CallServerKey" in ipa.read(name) for name in ipa.namelist()
-                   if re.fullmatch(r"Payload/Telegram[.]app/Frameworks/TelegramUI(?:Framework)?[.]framework/TelegramUI(?:Framework)?", name)):
-                settings["CallServerKey"] = server_key(args.keys)
+        # Template 80214 introduced the server challenge. A short Swift literal
+        # can be inlined by the compiler, so use the verified build number.
+        if int(info["CFBundleVersion"]) >= SERVER_PROOF_BUILD:
+            settings["CallServerKey"] = server_key(args.keys)
         result = personalize(source, sums, args.output, settings, args.bundle)
     print("Проверенный IPA для подписи:", result)
     print("SHA-256", digest(result))
