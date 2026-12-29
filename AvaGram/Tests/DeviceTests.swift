@@ -15,6 +15,8 @@ struct DeviceTests {
         try timeline()
         try chatScopesAndEdits()
         try viewOnceAndLimits()
+        try photoLifetime()
+        try inlineEmojiHistory()
         try attachmentVersionsAndIsolation()
         try advancedRules()
         precondition(AvaWire.validHost("calls.example.org"))
@@ -272,6 +274,121 @@ struct DeviceTests {
         }
         precondition(vault.mediaBytes == 0 && vault.count == 0)
         print("PASS • reordered edits, restored voice notes after restart and late download cleanup")
+    }
+
+    static func inlineEmojiHistory() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defer { try? fm.removeItem(at: root) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let key = AvaMessageKey(peer: 14, namespace: 0, number: 8)
+        let first = Data("a:0,2".utf8), second = Data("b:0,2,a:3,2,a:6,2".utf8)
+        func message(_ text: String, _ date: Int32, _ entities: Data) -> AvaRecord {
+            AvaRecord(key: key, chat: "Канал", sender: "Оля", sentAt: 7, group: nil, viewOnce: false,
+                      versions: [AvaRevision(text: text, editedAt: date, attachments: [], entities: entities)],
+                      capturedAt: Date(), chatKind: .channel)
+        }
+        let star = AvaAttachment(resource: "emoji/11", name: "emoji", kind: "Стикер", mimeType: "application/x-tgsticker",
+                                 stickerEmoji: "🌟", localId: 55, emojiFileId: 11, emojiPremium: true, emojiSingleColor: true)
+        let moon = AvaAttachment(resource: "emoji/12", name: "emoji", kind: "Стикер", mimeType: "video/webm",
+                                 stickerEmoji: "🌙", localId: 56, emojiFileId: 12, emojiPremium: false)
+        try vault.capture(message("🌟", 7, first))
+        let edit = message("🌙 🌟 🌟", 8, second)
+        try vault.capture(edit)
+        let linked = try vault.linkEmoji(key, entities: second, files: [star, star, moon])
+        let repeated = try vault.linkEmoji(key, entities: second, files: [star, moon])
+        let refresh = try vault.capture(edit)
+        precondition(linked && !repeated && !refresh && vault.record(key)?.versions.count == 2)
+        precondition(vault.record(key)?.latest.emojiFiles?.count == 2 && vault.record(key)?.latest.attachments.isEmpty == true)
+        try vault.removed(key)
+        for file in [star, moon] {
+            let bytes = Data(file.resource.utf8)
+            try vault.importMedia(key, resource: file.resource, length: Int64(bytes.count)) { offset, count in
+                bytes.subdata(in: Int(offset) ..< Int(offset) + count)
+            }
+        }
+        let delayed = try vault.linkEmoji(key, entities: first, files: [star])
+        precondition(delayed)
+        vault = try AvaVault(directory: root, secret: secret)
+        let removed = vault.deleted(peer: key.peer).first!
+        precondition(removed.key == key && removed.latest.entities == second && removed.latest.text == "🌙 🌟 🌟")
+        precondition(removed.versions.count == 2 && removed.versions.first?.emojiFiles?.first?.isStored == true)
+        precondition(removed.latest.emojiFiles?.allSatisfy(\.isStored) == true && removed.latest.attachments.isEmpty)
+        precondition(removed.latest.emojiFiles?.first?.emojiSingleColor == true && removed.latest.emojiFiles?.first?.emojiPremium == true)
+        precondition(vault.mediaBytes == Int64(star.resource.utf8.count + moon.resource.utf8.count))
+        for file in [star, moon] {
+            let target = root.appendingPathComponent("export/\(file.localId!)")
+            try vault.exportMedia(key, resource: file.resource, to: target)
+            let bytes = try Data(contentsOf: target)
+            precondition(bytes == Data(file.resource.utf8))
+        }
+        try vault.erase(key)
+        let stale = try vault.linkEmoji(key, entities: first, files: [star])
+        precondition(!stale && vault.mediaBytes == 0 && vault.count == 0)
+        print("PASS • inline premium emoji, repeated ranges, late files, edits, deletion, restart, export and cleanup")
+    }
+
+    static func photoLifetime() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defer { try? fm.removeItem(at: root) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let key = AvaMessageKey(peer: 34, namespace: 0, number: 12)
+        let original = AvaAttachment(resource: "full", name: "photo.jpg", kind: "Фото")
+        let bytes = Data(repeating: 93, count: 1_100_000)
+        let now = Date()
+        var row = AvaRecord(key: key, chat: "Личный", sender: "Юлия", sentAt: 10, group: nil, viewOnce: true,
+                            versions: [AvaRevision(text: "Подпись", editedAt: 10, attachments: [original])],
+                            capturedAt: now, chatKind: .personal, photoState: .held)
+        try vault.capture(row)
+        try rejects("incomplete original") { try vault.verifyHeldPhoto(key) }
+        try rejects("no receipt before saving") { try vault.photoReported(key) }
+        try rejects("short download") {
+            try vault.importMedia(key, resource: "full", length: Int64(bytes.count)) { _, count in Data(repeating: 1, count: count - 1) }
+        }
+        try vault.importMedia(key, resource: "full", length: Int64(bytes.count)) { offset, count in
+            bytes.subdata(in: Int(offset) ..< Int(offset) + count)
+        }
+        precondition(vault.rollingCount == 0 && vault.rollingBytes == 0 && vault.mediaBytes == Int64(bytes.count))
+        var options = AvaArchiveOptions()
+        options.days = 1
+        options.megabytes = 1
+        options.allowViewOnce = true
+        row.versions[0].attachments = [AvaAttachment(resource: "thumb", name: "photo.jpg", kind: "Фото")]
+        let replaced = try vault.capture(row)
+        precondition(!replaced)
+        for pass in 0 ..< 4 {
+            vault = try AvaVault(directory: root, secret: secret)
+            try vault.trim(options: options, now: now.addingTimeInterval(365 * 86400))
+            let saved = vault.record(key)!
+            precondition(saved.keptPhoto && saved.latest.attachments.first?.resource == "full")
+            precondition(saved.photoState == (pass < 2 ? .held : .reported))
+            precondition((saved.removedAt == nil) == (pass < 2))
+            let target = root.appendingPathComponent("export/\(pass).jpg")
+            try vault.exportMedia(key, resource: "full", to: target)
+            let exported = try Data(contentsOf: target)
+            precondition(exported == bytes && vault.rollingBytes == 0 && vault.rollingCount == 0)
+            if pass < 2 { try vault.verifyHeldPhoto(key) }
+            if pass == 1 {
+                let blob = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.pathExtension == "blob" }!
+                let valid = try Data(contentsOf: blob)
+                try valid.dropLast().write(to: blob)
+                try rejects("truncated original") { try vault.verifyHeldPhoto(key) }
+                try valid.write(to: blob)
+                try vault.verifyHeldPhoto(key)
+                try vault.photoReported(key, at: now)
+                try vault.photoReported(key, at: now.addingTimeInterval(300))
+                precondition(vault.record(key)?.removedAt == now)
+                try rejects("already reported") { try vault.verifyHeldPhoto(key) }
+            }
+        }
+        let concealed = vault.deleted(peer: key.peer, options: options)
+        precondition(concealed.count == 1 && concealed[0].latest.attachments.isEmpty && !concealed[0].latest.text.contains("Подпись"))
+        try vault.erase(key)
+        precondition(vault.count == 0 && vault.rollingCount == 0 && vault.rollingBytes == 0 && vault.mediaBytes == 0)
+        print("PASS • original verified before reporting, repeated exports, restart, failed download, pinning and manual removal")
     }
 
     static func viewOnceAndLimits() throws {

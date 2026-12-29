@@ -81,7 +81,7 @@ extension ChatControllerImpl {
                         var owner = root
                         while let next = owner.presentedViewController, !next.isBeingDismissed { owner = next }
                         owner.avaAlert(saved ? "Фото в архиве" : "Фото не сохранено", saved
-                            ? "Копия доступна в AvaGram → Весь архив → Одноразовые. Отметка об открытии не отправлена."
+                            ? "Копия доступна в AvaGram → Весь архив → «1 раз». Отметка об открытии не отправлена."
                             : "Проверьте сеть и свободное место. Отметка об открытии не отправлена.")
                     }
                 }

@@ -257,7 +257,7 @@ final class AvaAdvancedSettings: UITableViewController {
             }
         case .privacy:
             title = "Медиа и снимки"
-            var once = [Row("Сохранять одноразовые", "1.circle.fill", "После открытия на этом iPhone", .toggle(.once, prefs.allowViewOnce))]
+            var once = [Row("Сохранять одноразовые", "1.circle.fill", "На этом iPhone, в личном архиве", .toggle(.once, prefs.allowViewOnce))]
             if prefs.allowViewOnce {
                 once.append(Row("Сжигать фото вручную", "flame.fill", "Только «Сжечь» отправляет отметку об открытии", .toggle(.hold, privacy.manualBurn != false)))
                 if privacy.manualBurn != false {

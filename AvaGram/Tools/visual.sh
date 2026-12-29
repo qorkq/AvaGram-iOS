@@ -13,8 +13,11 @@ cleanup_visual() {
 }
 trap cleanup_visual EXIT
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+arch=$(uname -m)
+case "$arch" in arm64|x86_64) ;; *) echo "Unsupported simulator host" >&2; exit 2 ;; esac
 slice=$(find AvaGram/RTC/LiveKitWebRTC.xcframework -maxdepth 1 -name 'ios-*-simulator' -type d | head -1)
 test -d "$slice"
+xcrun lipo -verify_arch "$arch" "$slice/LiveKitWebRTC.framework/LiveKitWebRTC"
 app="$work/AvaGramVisual.app"
 bundle=com.example.AvaGram.VisualChecks
 mkdir -p "$output" "$app/Frameworks"
@@ -29,7 +32,7 @@ info = dict(CFBundleIdentifier=sys.argv[2], CFBundleExecutable="AvaGramVisual", 
 with open(sys.argv[1],"wb") as file: plistlib.dump(info,file)
 PY
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -warnings-as-errors \
-   -target arm64-apple-ios15.0-simulator -sdk "$sdk" -F "$slice" -module-name AvaGramVisual \
+   -target "${arch}-apple-ios15.0-simulator" -sdk "$sdk" -F "$slice" -module-name AvaGramVisual \
    -Xlinker -rpath -Xlinker '@executable_path/Frameworks' \
    submodules/TelegramCore/Sources/AvaGram/Ava{DeviceSecrets,Policies,Vault}.swift \
     submodules/GalleryUI/Sources/AvaMediaActions.swift \
