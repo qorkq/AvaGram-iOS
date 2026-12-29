@@ -1,0 +1,30 @@
+name: iOS toolchain
+on: workflow_dispatch
+permissions: {}
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - name: Check Xcode, free space and available runtimes
+        run: |
+          set -eu
+          sw_vers
+          uname -m
+          sysctl -n hw.memsize
+          xcodebuild -version
+          test "$(uname -m)" = arm64
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list runtimes | grep -E '^iOS ' || true
+          df -h "$RUNNER_TEMP"
+          echo "Available in KiB: $(df -k "$RUNNER_TEMP" | tail -1 | awk '{print $4}')"
+      - name: Compile a minimal device shader
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          printf '%s\n' '#include <metal_stdlib>' 'using namespace metal;' 'kernel void probe(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i; }' > probe.metal
+          xcrun --sdk iphoneos metal -c -target air64-apple-ios15.0 -ffast-math -o probe.air probe.metal
+          xcrun --sdk iphoneos metallib probe.air -o probe.metallib
+          test -s probe.metallib
