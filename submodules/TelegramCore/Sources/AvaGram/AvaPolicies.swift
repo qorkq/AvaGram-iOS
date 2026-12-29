@@ -31,6 +31,65 @@ public enum AvaTransfer: CaseIterable, Equatable, Sendable {
     case archive, wifi, mobile
 }
 
+/// Queue identity includes the account-local message and the exact resource.
+/// A tap on an already queued photo promotes that request without starting a
+/// second copy. No background job may use the reserved foreground slot.
+protocol AvaDownloadRequest {
+    var tag: String { get }
+    var opened: Bool { get }
+}
+
+struct AvaDownloadQueue<Request: AvaDownloadRequest> {
+    private var pending: [Request] = []
+    private(set) var running: [String: Request] = [:]
+
+    func contains(_ tag: String) -> Bool {
+        running[tag] != nil || pending.contains { $0.tag == tag }
+    }
+
+    @discardableResult
+    mutating func submit(_ job: Request) -> Bool {
+        if let current = running[job.tag] {
+            if job.opened && !current.opened { running[job.tag] = job }
+            return false
+        }
+        if let index = pending.firstIndex(where: { $0.tag == job.tag }) {
+            guard job.opened, !pending[index].opened else { return false }
+            pending.remove(at: index)
+        }
+        if job.opened {
+            // Keep explicit requests in the order the user made them.
+            let index = pending.firstIndex(where: { !$0.opened }) ?? pending.endIndex
+            pending.insert(job, at: index)
+        } else {
+            guard pending.count < 50 else { return false }
+            pending.append(job)
+        }
+        return true
+    }
+
+    mutating func startNext() -> Request? {
+        guard let next = pending.first, running.count < (next.opened ? 3 : 2) else { return nil }
+        pending.removeFirst()
+        running[next.tag] = next
+        return next
+    }
+
+    @discardableResult
+    mutating func finish(_ tag: String) -> Request? {
+        running.removeValue(forKey: tag)
+    }
+
+    mutating func cancelPending(where matches: (Request) -> Bool) {
+        pending.removeAll(where: matches)
+    }
+
+    mutating func removeAll() {
+        pending.removeAll()
+        running.removeAll()
+    }
+}
+
 /// nil inherits this field from the parent rule. An empty set explicitly disables
 /// every file type for that destination, even when the parent enables them all.
 public struct AvaMediaRule: Codable, Equatable, Sendable {
@@ -133,6 +192,24 @@ public struct AvaPrivacy: Codable, Equatable, Sendable {
     public var hidesPresence: Bool { ghost == true && online != false }
     public var hidesStories: Bool { ghost == true && stories != false }
     public var hidesTyping: Bool { ghost == true && typing != false }
+}
+
+extension AvaArchiveOptions {
+    /// Called both when a job moves out of the queue and when the network
+    /// changes. Never fetch old references dropped by an edit or a cleanup.
+    func permitsDownload(_ item: AvaAttachment, in row: AvaRecord, source: AvaChatKind, length: Int64?,
+                         on connection: AvaTransfer?, opened: Bool, showingPage: Bool, age: TimeInterval) -> Bool {
+        guard includes(row.key.peer, kind: source), row.resources[item.resource] == nil,
+              row.versions.contains(where: { $0.allResources.contains(where: { $0.resource == item.resource }) }) else { return false }
+        let capacity = row.photoState == .held ? AvaVault.maxFileSize : min(AvaVault.maxFileSize, Int64(megabytes) * 1_048_576)
+        guard (length ?? 1) > 0, (length ?? 1) <= capacity else { return false }
+        if opened { return row.viewOnce && allowViewOnce }
+        guard download, let connection else { return false }
+        if row.viewOnce && !(canHoldPhoto && privacy.fetchOncePhotos == true) { return false }
+        let rule = resolved(.chat(row.key.peer, source))
+        return rule.allowsFetch(AvaMediaKind(label: item.kind), on: connection, bytes: length)
+            && (item.emojiFileId != nil ? rule.saveText != false : rule.shouldFetch(showingPage: showingPage, age: age))
+    }
 }
 
 public extension AvaArchiveOptions {

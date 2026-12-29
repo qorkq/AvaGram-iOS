@@ -209,7 +209,8 @@ public struct AvaArchiveOptions: Codable, Equatable, Sendable {
         if !enabled || (old.download && !download) || (old.allowViewOnce && !allowViewOnce)
             || (old.includeGroups && !includeGroups) || (old.includeChannels && !includeChannels)
             || (old.downloadBackgroundFeeds && !downloadBackgroundFeeds) { return true }
-        if (old.includePersonal && !includePersonal) || (old.privacy.protectedArchive == true && privacy.protectedArchive != true)
+        if (old.canHoldPhoto && !canHoldPhoto) || (old.privacy.fetchOncePhotos == true && privacy.fetchOncePhotos != true)
+            || (old.includePersonal && !includePersonal) || (old.privacy.protectedArchive == true && privacy.protectedArchive != true)
             || chats.contains(where: { !$0.value && old.chats[$0.key] != false })
             || old.chats.contains(where: { $0.value && chats[$0.key] == nil }) { return true }
         for kind in [AvaChatKind.personal, .group, .channel, .secret] {

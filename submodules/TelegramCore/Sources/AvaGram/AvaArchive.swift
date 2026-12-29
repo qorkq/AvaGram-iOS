@@ -50,12 +50,11 @@ public final class AvaArchive: AvaArchiveAccess {
     private let exportQueue = DispatchQueue(label: "AvaGram.manualExport", qos: .userInitiated)
     private let exportGeneration = Atomic<UInt64>(value: 0)
     private var connection: AvaTransfer?
-    private var transfers: [String: Job] = [:]
+    private var downloads = AvaDownloadQueue<Job>()
     private let reporting = Atomic<Set<AvaMessageKey>>(value: [])
     private var storage: AvaVault?
-    private var pending: [Job] = []
     private var active: [String: DisposableSet] = [:]
-    private var watching: [String: MetaDisposable] = [:]
+    private var watching: [String: (token: MetaDisposable, job: Job)] = [:]
     private var watchOrder: [String] = []
     private var previewFolders: [AvaMessageKey: URL] = [:]
     private var observed: [AvaMessageKey: (UInt32, Date)] = [:]
@@ -65,7 +64,7 @@ public final class AvaArchive: AvaArchiveAccess {
     private var notificationPending = false
     private var isLocked = false
 
-    private struct Job {
+    private struct Job: AvaDownloadRequest {
         let id: AvaMessageKey
         let peer: PeerId
         let reference: MediaResourceReference
@@ -118,7 +117,7 @@ public final class AvaArchive: AvaArchiveAccess {
         networkObserver.dispose()
         emojiLookup.dispose()
         for disposable in active.values { disposable.dispose() }
-        for disposable in watching.values { disposable.dispose() }
+        for watched in watching.values { watched.token.dispose() }
         try? FileManager.default.removeItem(at: previewRoot)
     }
 
@@ -712,16 +711,16 @@ public final class AvaArchive: AvaArchiveAccess {
     /// This also picks up an older or larger file the user chooses to fetch in Telegram.
     private func observeDownload(_ job: Job) {
         let tag = job.tag
-        guard watching[tag] == nil, active[tag] == nil, !pending.contains(where: { $0.tag == tag }),
+        guard watching[tag] == nil, !downloads.contains(tag),
               (job.length ?? 1) <= AvaVault.maxFileSize else { return }
         while watchOrder.count >= 72 { stopWatching(watchOrder[0]) }
         let token = MetaDisposable()
-        watching[tag] = token
+        watching[tag] = (token, job)
         watchOrder.append(tag)
         token.set((box.resourceData(job.reference.resource) |> filter { $0.complete } |> take(1)).start(next: { [weak self, weak token] data in
             let reader = MediaBoxContent.reader(path: data.storagePath)
             self?.queue.async { [weak self, weak token] in
-                guard let self, let token, self.watching[tag] === token else { return }
+                guard let self, let token, self.watching[tag]?.token === token else { return }
                 self.stopWatching(tag)
                 guard let reader, let vault = self.storage,
                       (try? self.store(job, reader: reader, vault: vault)) != nil else { return }
@@ -730,26 +729,19 @@ public final class AvaArchive: AvaArchiveAccess {
             }
         }))
         queue.asyncAfter(deadline: .now() + 300) { [weak self, weak token] in
-            if let self, let token, self.watching[tag] === token { self.stopWatching(tag) }
+            if let self, let token, self.watching[tag]?.token === token { self.stopWatching(tag) }
         }
     }
 
     private func stopWatching(_ tag: String) {
-        watching.removeValue(forKey: tag)?.dispose()
+        watching.removeValue(forKey: tag)?.token.dispose()
         watchOrder.removeAll { $0 == tag }
     }
 
     private func canFetch(_ job: Job) -> Bool {
-        let current = options
-        let held = storage?.record(job.id)?.photoState == .held
-        let capacity = held ? AvaVault.maxFileSize : min(AvaVault.maxFileSize, Int64(current.megabytes) * 1_048_576)
-        guard current.includes(job.id.peer, kind: job.source),
-              (job.length ?? 1) > 0, (job.length ?? 1) <= capacity else { return false }
-        if job.opened { return current.allowViewOnce }
-        guard current.download, let connection else { return false }
-        let rule = current.resolved(.chat(job.id.peer, job.source))
-        return rule.allowsFetch(job.kind, on: connection, bytes: job.length)
-            && (job.item.emojiFileId != nil || rule.shouldFetch(showingPage: job.page, age: Date().timeIntervalSince1970 - Double(job.sentAt)))
+        guard let row = storage?.record(job.id) else { return false }
+        return options.permitsDownload(job.item, in: row, source: job.source, length: job.length, on: connection,
+            opened: job.opened, showingPage: job.page, age: Date().timeIntervalSince1970 - Double(job.sentAt))
     }
 
     /// Check the new network before starting the next transfer and cancel any
@@ -769,29 +761,34 @@ public final class AvaArchive: AvaArchiveAccess {
                               sentAt: row.sentAt, associated: [:], page: true, vault: vault)
             }
         }
-        let obsolete = transfers.values.filter { !canFetch($0) }
+        let obsolete = downloads.running.values.filter { !canFetch($0) }
         for job in obsolete {
-            transfers.removeValue(forKey: job.tag)
+            downloads.finish(job.tag)
             active.removeValue(forKey: job.tag)?.dispose()
             observeDownload(job)
+        }
+        if next != nil, !isLocked {
+            // Known emoji documents and photos may have been observed while
+            // offline. Retry only still-referenced jobs in the bounded watch list.
+            let waiting = watchOrder.compactMap { watching[$0]?.job }
+            for job in waiting where canFetch(job) { enqueue(job) }
         }
         pump()
     }
 
     private func enqueue(_ job: Job) {
-        guard active[job.tag] == nil, !pending.contains(where: { $0.tag == job.tag }) else { return }
+        guard downloads.submit(job) else { return }
         stopWatching(job.tag)
-        if job.opened { pending.insert(job, at: 0) }
-        else if pending.count < 50 { pending.append(job) }
-        // A foreground view must not wait behind two long file transfers.
-        pump(limit: job.opened ? 3 : 2)
+        pump()
     }
 
-    private func pump(limit: Int = 2) {
-        while active.count < limit && !pending.isEmpty {
-            let job = pending.removeFirst()
-            guard canFetch(job) else { observeDownload(job); continue }
-            transfers[job.tag] = job
+    private func pump() {
+        while let job = downloads.startNext() {
+            guard canFetch(job) else {
+                downloads.finish(job.tag)
+                observeDownload(job)
+                continue
+            }
             let task = DisposableSet()
             active[job.tag] = task
             task.add(box.keepResource(id: job.reference.resource.id).start())
@@ -799,15 +796,15 @@ public final class AvaArchive: AvaArchiveAccess {
                 self?.queue.async { [weak self, weak task] in
                     guard let self, let task, self.active[job.tag] === task else { return }
                     self.active[job.tag] = nil
-                    self.transfers[job.tag] = nil
+                    let current = self.downloads.finish(job.tag) ?? job
                     task.dispose()
-                    if let reader, let vault = self.storage, (try? self.store(job, reader: reader, vault: vault)) != nil {
+                    if let reader, let vault = self.storage, (try? self.store(current, reader: reader, vault: vault)) != nil {
                         try? self.trim(vault)
                         self.notify()
                     } else if let saved = self.storage?.record(job.id), saved.resources[job.item.resource] == nil {
                         // Gallery downloads and archive requests are independent. If the
                         // latter fails, the former can still supply the complete bytes.
-                        self.observeDownload(job)
+                        self.observeDownload(current)
                     }
                     self.pump()
                 }
@@ -825,13 +822,12 @@ public final class AvaArchive: AvaArchiveAccess {
         emojiLookup.dispose()
         emojiLookup = DisposableSet()
         emojiRequests.removeAll()
-        for disposable in watching.values { disposable.dispose() }
+        for watched in watching.values { watched.token.dispose() }
         watching.removeAll()
         watchOrder.removeAll()
-        pending.removeAll()
+        downloads.removeAll()
         for task in active.values { task.dispose() }
         active.removeAll()
-        transfers.removeAll()
     }
 
     private func trim(_ vault: AvaVault, force: Bool = false) throws {
@@ -1058,10 +1054,11 @@ public final class AvaArchive: AvaArchiveAccess {
             let result = Result<Void, Error> {
                 try self.vault().erase(key)
                 _ = self.historyKeys.swap(self.storage?.historyKeys ?? [])
-                self.pending.removeAll { $0.id == key }
+                self.downloads.cancelPending { $0.id == key }
+                self.emojiRequests.forget(key)
                 for tag in Array(self.active.keys) where tag.hasPrefix(key.raw + "/") {
                     self.active.removeValue(forKey: tag)?.dispose()
-                    self.transfers.removeValue(forKey: tag)
+                    self.downloads.finish(tag)
                 }
                 for tag in self.watchOrder where tag.hasPrefix(key.raw + "/") { self.stopWatching(tag) }
                 self.pump()

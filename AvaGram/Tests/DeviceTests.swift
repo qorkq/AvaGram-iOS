@@ -20,12 +20,90 @@ struct DeviceTests {
         try rapidEmojiEdits()
         try attachmentVersionsAndIsolation()
         try advancedRules()
+        downloadPriority()
         precondition(AvaWire.validHost("calls.example.org"))
         for bad in ["localhost", ".example.org", "user@host.example", "other.example/path", "example.org:3478", "-test.example", "a..b", "foo.bar\n"] {
             precondition(!AvaWire.validHost(bad))
         }
         try wire()
         print("PASS • encrypted archive, media, versioning, retention and signed calls")
+    }
+
+    static func downloadPriority() {
+        struct Request: AvaDownloadRequest {
+            let tag: String
+            var opened = false
+        }
+        var queue = AvaDownloadQueue<Request>()
+        for tag in ["video", "music", "document", "photo"] { precondition(queue.submit(Request(tag: tag))) }
+        precondition(queue.startNext()?.tag == "video")
+        precondition(queue.startNext()?.tag == "music")
+        precondition(queue.startNext() == nil)
+        precondition(queue.submit(Request(tag: "photo", opened: true)))
+        precondition(queue.startNext()?.tag == "photo" && queue.running.count == 3)
+        precondition(!queue.submit(Request(tag: "photo", opened: true)))
+        precondition(!queue.submit(Request(tag: "photo")) && queue.startNext() == nil)
+        precondition(queue.finish("photo")?.opened == true && !queue.contains("photo"))
+        precondition(queue.startNext() == nil)
+        // If a Wi-Fi prefetch is now a manual request, a network change must
+        // treat the existing transfer as manual without starting a second one.
+        precondition(!queue.submit(Request(tag: "music", opened: true)))
+        precondition(queue.running["music"]?.opened == true)
+        var rule = AvaMediaRule()
+        rule.mobile = []
+        var settings = AvaArchiveOptions()
+        settings.allowViewOnce = true
+        settings.privacy.fetchOncePhotos = true
+        settings.setRule(rule, for: .account)
+        let photo = AvaAttachment(resource: "one", name: "photo.jpg", kind: "Фото")
+        let archived = AvaRecord(key: AvaMessageKey(peer: 44, namespace: 0, number: 7), chat: "Чат", sender: "Маша",
+                                 sentAt: 1, group: nil, viewOnce: true,
+                                 versions: [AvaRevision(text: "", editedAt: 1, attachments: [photo])],
+                                 capturedAt: Date(), chatKind: .personal, photoState: .held)
+        func allowed(_ network: AvaTransfer?, opened: Bool, row: AvaRecord) -> Bool {
+            settings.permitsDownload(photo, in: row, source: .personal, length: 42, on: network,
+                                     opened: opened, showingPage: false, age: 0)
+        }
+        precondition(allowed(.wifi, opened: false, row: archived))
+        precondition(!allowed(nil, opened: false, row: archived))
+        let cancelled = queue.running.values.filter { !allowed(.mobile, opened: $0.opened, row: archived) }
+        precondition(cancelled.map(\.tag) == ["video"])
+        var changed = archived
+        changed.versions[0].attachments = []
+        precondition(!allowed(.wifi, opened: true, row: changed))
+        changed = archived
+        changed.versions[0].attachments[0].bytes = 42
+        precondition(!allowed(.wifi, opened: true, row: changed))
+        settings.privacy.fetchOncePhotos = false
+        precondition(!allowed(.wifi, opened: false, row: archived))
+        precondition(allowed(.mobile, opened: true, row: archived))
+        settings.chats[44] = false
+        precondition(!allowed(.wifi, opened: true, row: archived))
+        for request in cancelled { queue.finish(request.tag) }
+        precondition(queue.startNext()?.tag == "document")
+        precondition(queue.running.count == 2 && queue.finish("music")?.opened == true)
+        queue.removeAll()
+        for i in 0 ..< 50 { precondition(queue.submit(Request(tag: String(i)))) }
+        precondition(!queue.submit(Request(tag: "full")))
+        precondition(queue.submit(Request(tag: "49", opened: true)))
+        precondition(queue.submit(Request(tag: "extra", opened: true)))
+        queue.cancelPending { $0.tag == "0" }
+        precondition(!queue.contains("0") && !queue.contains("full"))
+        precondition(queue.startNext()?.tag == "49")
+        precondition(queue.startNext()?.tag == "extra")
+        precondition(queue.startNext() == nil)
+        queue.removeAll()
+        precondition(queue.running.isEmpty && queue.startNext() == nil)
+        var automatic = AvaArchiveOptions()
+        automatic.allowViewOnce = true
+        automatic.privacy.fetchOncePhotos = true
+        var limited = automatic
+        limited.privacy.fetchOncePhotos = false
+        precondition(limited.restrictsDownloads(comparedTo: automatic))
+        limited = automatic
+        limited.privacy.manualBurn = false
+        precondition(limited.restrictsDownloads(comparedTo: automatic))
+        print("PASS • foreground promotion, network change, bounded queue, cancellation and no duplicate downloads")
     }
 
     static func advancedRules() throws {

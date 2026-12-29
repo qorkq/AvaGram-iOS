@@ -91,7 +91,7 @@ if [[ "${3:-}" == td ]]; then
   target_args+=(--target=//AvaGram/Tests/TD:AvaTDCheck)
 fi
 python3 -u build-system/Make/Make.py ${flags[@]+"${flags[@]}"} --bazelUserRoot="$work/bazel" \
-  build --configurationPath="$config" --xcodeManagedCodesigning \
+  build --continueOnError --configurationPath="$config" --xcodeManagedCodesigning \
   --configuration="$configuration" --buildNumber="$build_number" ${target_args[@]+"${target_args[@]}"}
 if [[ "${3:-}" == td ]]; then
   python3 AvaGram/Tools/verify-td.py
