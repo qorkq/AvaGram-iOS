@@ -2856,8 +2856,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         if url.scheme?.lowercased() == "avagram", url.host?.lowercased() == "calls" {
             // The link only wakes the client. A call must arrive over our authenticated
             // socket and be signed by a locally paired contact before CallKit is shown.
-            AvaCallClient.shared.start()
-            AvaCallClient.shared.connect()
+            AvaCallClient.shared.openPendingCall()
             return
         }
         let _ = (self.sharedContextPromise.get()

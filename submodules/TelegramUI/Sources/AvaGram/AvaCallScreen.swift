@@ -192,7 +192,10 @@ final class AvaCallScreen: UIViewController {
     func update() {
         guard isViewLoaded && !finished else { return }
         tick()
-        accept.isHidden = call.caller || call.requested || call.usingSystem
+        accept.isHidden = call.caller || !call.incomingReady || call.requestedMicrophone
+        accept.isEnabled = !call.waitingForAnswerAction && !call.ending
+        end.isEnabled = !call.ending
+        end.accessibilityLabel = call.caller || call.requestedMicrophone ? "Завершить" : "Отклонить"
         controls.isHidden = !call.accepted
         code.isHidden = call.connectedAt == nil
         select(mute, active: call.muted, icon: call.muted ? "mic.slash.fill" : "mic.fill")

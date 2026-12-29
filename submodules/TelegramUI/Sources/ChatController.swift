@@ -322,6 +322,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     var rightNavigationButton: ChatNavigationButton?
     var secondaryRightNavigationButton: ChatNavigationButton?
     var chatInfoNavigationButton: ChatNavigationButton?
+    var avaQuickCallItem: UIBarButtonItem?
     
     var moreBarButton: MoreHeaderButton
     var moreInfoNavigationButton: ChatNavigationButton?
@@ -579,6 +580,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     var screenCaptureManager: ScreenCaptureDetectionManager?
     var avaDownloadMenu: AvaMediaActions?
     private var avaPreferencesToken: NSObjectProtocol?
+    private var avaCallContactsToken: NSObjectProtocol?
     
     var volumeButtonsListener: VolumeButtonsListener?
     
@@ -832,6 +834,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         
         super.init(context: context, navigationBarPresentationData: navigationBarPresentationData)
         if let archive = (context as? AccountContextImpl)?.avaArchive {
+            self.avaCallContactsToken = NotificationCenter.default.addObserver(forName: AvaCallClient.contactsChanged, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.isNodeLoaded, self.chatInfoNavigationButton != nil else { return }
+                self.updateRightNavigationButtons(presentationInterfaceState: self.presentationInterfaceState, transition: .immediate)
+            }
             var previous = archive.options
             self.avaPreferencesToken = NotificationCenter.default.addObserver(forName: .avaPreferencesChanged, object: nil, queue: .main) { [weak self, weak archive] note in
                 guard let self, let archive, note.object as? AvaArchive === archive else { return }
@@ -6137,6 +6143,14 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                     |> map { canViewStats -> [ContextMenuItem] in
                         var items: [ContextMenuItem] = []
                         
+                        if strongSelf.context.hasAvaCallContact(peerId: peer.id) {
+                            items.append(.action(ContextMenuActionItem(text: "Видеозвонок AvaCall", icon: { theme in
+                                return UIImage(systemName: "video")?.withTintColor(theme.actionSheet.primaryTextColor, renderingMode: .alwaysOriginal)
+                            }, action: { [weak self] _, f in
+                                f(.dismissWithoutContent)
+                                self?.startAvaCallFromChat(video: true)
+                            })))
+                        }
                         if (strongSelf.context as? AccountContextImpl)?.avaArchive != nil {
                             items.append(.action(ContextMenuActionItem(text: "AvaGram · Архив и звонки", icon: { theme in
                                 return UIImage(systemName: "waveform")?.withTintColor(theme.actionSheet.primaryTextColor, renderingMode: .alwaysOriginal)
@@ -7014,6 +7028,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
 
     deinit {
         if let token = self.avaPreferencesToken { NotificationCenter.default.removeObserver(token) }
+        if let token = self.avaCallContactsToken { NotificationCenter.default.removeObserver(token) }
         self.isOnScreenPromise.set(false)
         let _ = ChatControllerCount.modify { value in
             return value - 1

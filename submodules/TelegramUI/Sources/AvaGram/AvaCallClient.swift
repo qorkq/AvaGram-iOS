@@ -11,6 +11,7 @@ import TelegramCore
 final class AvaCallClient: NSObject, CXProviderDelegate {
     static let shared = AvaCallClient()
     static let changed = Notification.Name("AvaGram.callChanged")
+    static let contactsChanged = Notification.Name("AvaGram.callContactsChanged")
     static func binding(account: Int64, peer: Int64) -> String { "\(account)/\(peer)" }
     private static let deviceName = "avacall.device.v1"
     private static let pendingName = "avacall.pending.v1"
@@ -29,8 +30,10 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         }
         set {
             deviceLock.lock()
+            let changed = storedDevice?.contacts != newValue?.contacts
             storedDevice = newValue
             deviceLock.unlock()
+            if changed { NotificationCenter.default.post(name: Self.contactsChanged, object: self) }
         }
     }
     private var pushToken: String?
@@ -73,6 +76,9 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         var speaker = false
         var cameraEnabled: Bool
         var systemAnswer: CXAnswerCallAction?
+        var incomingReady = false
+        var waitingForAnswerAction = false
+        var presentationPending = false
         init(uuid: UUID, peer: AvaWire.Contact, video: Bool, caller: Bool, code: String) {
             self.uuid = uuid
             self.peer = peer
@@ -121,7 +127,22 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         foreground = true
         restore()
         connect()
-        if let live, live.caller || live.requested || !live.usingSystem { present(live) }
+        resumeCall()
+    }
+
+    /// The wake-up URL is never proof of a call. Only a verified pending
+    /// incoming packet or a caller-initiated session can reach the screen.
+    func openPendingCall() {
+        start()
+        restore()
+        connect()
+        resumeCall()
+    }
+
+    private func resumeCall() {
+        guard let call = live, !call.ending else { return }
+        present(call)
+        if call.caller { startOutgoingWhenReady(call) }
     }
 
     @objc private func background() {
@@ -375,11 +396,17 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
                 if let error {
                     call.usingSystem = false
                     let code = (error as NSError).code
-                    if self.foreground, code != CXErrorCodeIncomingCallError.filteredByDoNotDisturb.rawValue,
-                       code != CXErrorCodeIncomingCallError.filteredByBlockList.rawValue {
-                        self.present(call)
-                    } else { self.finish("Вызов недоступен", tellPeer: true, reason: .failed) }
+                    guard self.foreground, code != CXErrorCodeIncomingCallError.filteredByDoNotDisturb.rawValue,
+                          code != CXErrorCodeIncomingCallError.filteredByBlockList.rawValue else {
+                        self.finish("Вызов недоступен", tellPeer: true, reason: .failed)
+                        return
+                    }
                 }
+                // Wait for CallKit's filtering decision. A foreground recipient
+                // can now answer directly, even with a banner-style system UI.
+                call.incomingReady = true
+                self.present(call)
+                self.refresh()
             }
         }
         scheduleTimeout(call)
@@ -396,6 +423,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
             retries = 0
             status = "В сети"
             registerPush()
+            resumeCall()
             refresh()
             return
         }
@@ -468,22 +496,34 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     func callIfPaired(binding: String, video: Bool) -> Bool {
         guard let device, let peer = device.contacts[binding] else { return false }
         if let live { present(live); return true }
-        guard online else {
-            connect()
-            AvaCallScreen.notice("Нет связи с AvaCall. Повторите вызов, когда статус изменится на «В сети».")
+        let uuid = UUID()
+        guard let code = try? device.verification(call: uuid.uuidString.lowercased(), peer: peer) else {
+            AvaCallScreen.notice("Проверьте ссылку контакта AvaCall.")
             return true
         }
-        let uuid = UUID()
-        guard let code = try? device.verification(call: uuid.uuidString.lowercased(), peer: peer) else { return true }
         let next = Call(uuid: uuid, peer: peer, video: video, caller: true, code: code)
+        next.phase = online ? "Вызов…" : "Соединяемся с AvaCall…"
         live = next
         present(next)
-        next.phase = "Проверяем доступ…"
+        if !online {
+            connect()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 16) { [weak self, weak next] in
+                guard let self, let next, self.live === next, !next.requestedMicrophone else { return }
+                self.finish("Нет связи с AvaCall", tellPeer: false, reason: .failed)
+            }
+        }
+        startOutgoingWhenReady(next)
+        return true
+    }
+
+    private func startOutgoingWhenReady(_ next: Call) {
+        guard live === next, next.caller, online, foreground, !next.ending, !next.requestedMicrophone else { return }
+        next.phase = "Вызов…"
         requestPermissions(next) { [weak self] in
             guard let self, self.live === next, !next.ending else { return }
             guard self.online else { self.finish("Нет связи с AvaCall", tellPeer: false, reason: .failed); return }
-            let start = CXStartCallAction(call: next.uuid, handle: CXHandle(type: .generic, value: peer.id))
-            start.isVideo = video
+            let start = CXStartCallAction(call: next.uuid, handle: CXHandle(type: .generic, value: next.peer.id))
+            start.isVideo = next.video
             _ = self.ensureProvider()
             next.usingSystem = true
             self.controller.request(CXTransaction(action: start)) { [weak self] error in
@@ -497,7 +537,6 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
                 }
             }
         }
-        return true
     }
 
     private func requestPermissions(_ call: Call, completion: @escaping () -> Void) {
@@ -550,10 +589,32 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         }
     }
 
+    /// The app's green button and the system Answer button converge on the
+    /// same CXAnswerCallAction. Neither an incoming link nor a screen can answer.
     func answer() {
-        guard let call = live, !call.caller, !call.requested, !call.requestedMicrophone else { return }
+        guard let call = live, !call.caller, call.incomingReady, !call.ending,
+              !call.waitingForAnswerAction, !call.requestedMicrophone else { return }
+        guard call.usingSystem else { answerGranted(call); return }
+        call.waitingForAnswerAction = true
+        refresh()
+        let action = CXAnswerCallAction(call: call.uuid)
+        controller.request(CXTransaction(action: action)) { [weak self, weak call] error in
+            guard error != nil else { return }
+            DispatchQueue.main.async {
+                guard let self, let call, self.live === call, !call.requestedMicrophone, !call.ending else { return }
+                call.waitingForAnswerAction = false
+                call.phase = "Ответьте через системную панель или повторите попытку"
+                self.refresh()
+            }
+        }
+    }
+
+    private func answerGranted(_ call: Call) {
+        guard live === call, !call.caller, !call.ending, !call.requestedMicrophone else { return }
+        call.waitingForAnswerAction = false
+        call.phase = "Подключение…"
         requestPermissions(call) { [weak self] in
-            guard let self, self.live === call else { return }
+            guard let self, self.live === call, !call.ending else { return }
             do { try self.configureAudio(call) } catch {
                 self.finish("Не удалось включить микрофон", tellPeer: true, reason: .failed)
                 return
@@ -564,10 +625,11 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
             self.acceptOnWire(call)
             self.refresh()
         }
+        refresh()
     }
 
     private func acceptOnWire(_ call: Call) {
-        guard live === call, !call.sentAccept, call.requested else { return }
+        guard live === call, !call.ending, !call.sentAccept, call.requested else { return }
         guard online else { connect(); return }
         call.sentAccept = true
         send(AvaWire.Packet(kind: "accept", id: call.id))
@@ -647,7 +709,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     func hangUp() {
         guard let call = live, !call.ending else { return }
         call.ending = true
-        updateRingback()
+        refresh()
         if call.usingSystem {
             controller.request(CXTransaction(action: CXEndCallAction(call: call.uuid))) { [weak self] error in
                 guard error != nil else { return }
@@ -680,8 +742,23 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         refresh()
     }
 
-    private func present(_ call: Call) {
-        guard foreground, screen == nil, live === call, let owner = AvaCallScreen.top() else { return }
+    private func present(_ call: Call, retries: Int = 40) {
+        guard foreground, live === call, !call.ending, !call.presentationPending, screen == nil,
+              call.caller || call.incomingReady || call.requested else { return }
+        // The app may still be starting or dismissing a previous sheet. Wait
+        // for its real presenter instead of stacking a call over a permission alert.
+        guard UIApplication.shared.applicationState == .active, let owner = AvaCallScreen.top(),
+              owner.viewIfLoaded?.window != nil, !owner.isBeingPresented, !owner.isBeingDismissed,
+              owner.presentedViewController == nil, !(owner is UIAlertController), !(owner is AvaCallScreen) else {
+            guard retries > 0 else { return }
+            call.presentationPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak call] in
+                guard let self, let call else { return }
+                call.presentationPending = false
+                self.present(call, retries: retries - 1)
+            }
+            return
+        }
         let view = AvaCallScreen(client: self, call: call)
         view.modalPresentationStyle = .fullScreen
         screen = view
@@ -704,9 +781,10 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        guard let call = live, call.uuid == action.callUUID, !call.caller else { action.fail(); return }
+        guard let call = live, call.uuid == action.callUUID, !call.caller, !call.ending,
+              !call.requestedMicrophone, call.systemAnswer == nil else { action.fail(); return }
         call.systemAnswer = action
-        answer()
+        answerGranted(call)
     }
 
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
