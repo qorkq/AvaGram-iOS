@@ -75,6 +75,19 @@ if wait_for_qa_phase before && capture_qa_phase before && wait_for_qa_phase afte
   sleep 3
   capture_qa_phase dark
   if wait_for_qa_phase voice-check; then capture_qa_phase voice; fi
+  if wait_for_qa_phase quick; then
+    xcrun simctl io "$device" screenshot "$output/quick-dark.png"
+    xcrun simctl ui "$device" appearance light
+    sleep 2
+    capture_qa_phase quick
+  fi
+  if wait_for_qa_phase quick-open; then capture_qa_phase quick-open; fi
+  if wait_for_qa_phase incoming-open; then
+    xcrun simctl io "$device" screenshot "$output/incoming-light.png"
+    xcrun simctl ui "$device" appearance dark
+    sleep 2
+    capture_qa_phase incoming-open
+  fi
   if wait_for_qa_phase paired; then
     sleep 1
     xcrun simctl io "$device" screenshot "$output/paired-dark.png"
@@ -82,6 +95,7 @@ if wait_for_qa_phase before && capture_qa_phase before && wait_for_qa_phase afte
     sleep 3
     capture_qa_phase paired
   fi
+  if wait_for_qa_phase unlinked; then capture_qa_phase unlinked; fi
   if wait_for_qa_phase unpaired; then capture_qa_phase unpaired; fi
   if wait_for_qa_phase gallery; then sleep 3; capture_qa_phase gallery; fi
 else
@@ -93,7 +107,7 @@ record=
 find "$data/Documents" -maxdepth 1 -name 'qa-*' -exec basename {} \; | sort > "$output/phases.log"
 cat "$output/phases.log"
 failed=0
-for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified paired unpaired; do
+for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified quick-action quick-verified invalid-incoming-rejected incoming-verified decline-verified quick-removed paired unpaired; do
   if ! test -f "$data/Documents/qa-$phase"; then echo "Missing $phase"; failed=1; fi
 done
 if grep -Eq '^qa-(projected-3-0|capture-timeout-.*)$' "$output/phases.log"; then failed=1; fi

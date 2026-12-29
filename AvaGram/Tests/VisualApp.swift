@@ -35,6 +35,14 @@ private final class FixtureArchive: AvaArchiveAccess {
 
 @main
 final class VisualDelegate: UIResponder, UIApplicationDelegate {
+    static func checkFixture(_ host: String, device: AvaWire.Device?) async throws {
+        guard device == nil else { throw AvaCallTransport.Failure.busy }
+        try await Task.sleep(nanoseconds: 900_000_000)
+        guard host == "next.example.org" || host == AvaWire.defaultHost else {
+            throw AvaCallTransport.Failure.identity
+        }
+    }
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: "Preview", sessionRole: session.role)
         configuration.delegateClass = VisualScene.self
@@ -217,7 +225,57 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             sheet.dismiss(animated: true)
         }
         step(38.1, afterDismissal: true) { navigation.popToRootViewController(animated: true) }
+        func serverRow(_ section: Int, _ row: Int) -> UITableViewCell? {
+            guard let editor = navigation.topViewController as? AvaCallServerController,
+                  editor.tableView.numberOfRows(inSection: section) > row else { return nil }
+            return editor.tableView.cellForRow(at: IndexPath(row: row, section: section))
+        }
+        func testAddress(_ value: String) {
+            guard let field = serverRow(0, 0)?.contentView.subviews.compactMap({ $0 as? UITextField }).first else {
+                note("server field", failure: true); return
+            }
+            field.text = value
+            field.sendActions(for: .editingChanged)
+            enter(navigation.topViewController as? AvaCallServerController, 0, 1, "verify server")
+        }
         step(39.6) {
+            window.overrideUserInterfaceStyle = .light
+            panel.tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+            enter(panel, 0, 1, "open server")
+        }
+        step(40.95) {
+            guard serverRow(0, 1)?.accessibilityIdentifier == "AvaCall.verifyHost" else {
+                note("server settings hidden", failure: true); return
+            }
+            testAddress("https://voice.example.org/path")
+        }
+        step(42.3) {
+            guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostError",
+                  AvaWire.host == AvaWire.defaultHost else { note("invalid address", failure: true); return }
+            testAddress("other.example.org")
+        }
+        step(44.55) {
+            guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostError",
+                  AvaWire.host == AvaWire.defaultHost else { note("untrusted domain", failure: true); return }
+            window.overrideUserInterfaceStyle = .dark
+        }
+        step(45.7) { testAddress(" HTTPS://Next.Example.ORG/ ") }
+        step(47.95) {
+            guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostSuccess",
+                  serverRow(2, 0) != nil, AvaWire.host == "next.example.org" else { note("domain switch", failure: true); return }
+            note("new host saved")
+            enter(navigation.topViewController as? AvaCallServerController, 2, 0, "restore domain")
+        }
+        step(50.2) {
+            guard AvaWire.host == AvaWire.defaultHost, serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostSuccess",
+                  serverRow(2, 0) == nil else { note("reset server", failure: true); return }
+            window.overrideUserInterfaceStyle = .light
+        }
+        step(51.6) { testAddress("next.example.org") }
+        step(51.85) { navigation.popToRootViewController(animated: true) }
+        step(53.5) {
+            if AvaWire.host != AvaWire.defaultHost { note("late server change", failure: true) }
+            note("switch verified, previous domain restored, abandoned probe cancelled")
             func finish(attempt: Int) {
                 if navigation.presentedViewController != nil && attempt < 16 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finish(attempt: attempt + 1) }

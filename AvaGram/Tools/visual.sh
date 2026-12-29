@@ -31,12 +31,26 @@ info = dict(CFBundleIdentifier=sys.argv[2], CFBundleExecutable="AvaGramVisual", 
     UIApplicationSceneManifest={"UIApplicationSupportsMultipleScenes":False,"UISceneConfigurations":{}})
 with open(sys.argv[1],"wb") as file: plistlib.dump(info,file)
 PY
+# The standalone simulator has no enrollment and makes no network request.
+# Replace only the transport result in the ephemeral copy. Production source,
+# server selection, cancellation and the real UIKit editor remain unchanged.
+mkdir "$work/ui"
+cp submodules/TelegramUI/Sources/AvaGram/*.swift "$work/ui/"
+python3 - "$work/ui/AvaCallClient.swift" <<'PYHOST'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+text = p.read_text()
+before = "try await AvaCallTransport.check(host: host, device: expected)"
+assert text.count(before) == 1
+p.write_text(text.replace(before, "try await VisualDelegate.checkFixture(host, device: expected)"))
+PYHOST
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -warnings-as-errors \
    -target "${arch}-apple-ios15.0-simulator" -sdk "$sdk" -F "$slice" -module-name AvaGramVisual \
    -Xlinker -rpath -Xlinker '@executable_path/Frameworks' \
    submodules/TelegramCore/Sources/AvaGram/Ava{DeviceSecrets,Policies,Vault}.swift \
     submodules/GalleryUI/Sources/AvaMediaActions.swift \
-    submodules/TelegramUI/Sources/AvaGram/*.swift AvaGram/Tests/VisualApp.swift -o "$app/AvaGramVisual"
+    "$work"/ui/*.swift AvaGram/Tests/VisualApp.swift -o "$app/AvaGramVisual"
 codesign --force --sign - "$app/Frameworks/LiveKitWebRTC.framework"
 codesign --force --sign - "$app"
 # Xcode 27 ships model-specific runtimes. Choose a pair already known to be compatible.

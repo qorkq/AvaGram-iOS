@@ -116,12 +116,18 @@ patch("TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift",
                             }""")
 
 # Stop at the transport boundary. No socket, system call, camera or microphone.
+anchor = "    private var foreground = true"
+patch("AvaGram/AvaCallClient.swift", anchor, anchor + """
+    var qaRealScreen = false""")
+patch("AvaGram/AvaCallClient.swift",
+      "ensureProvider().reportNewIncomingCall(with: call.uuid, update: update) {",
+      "self.qaReportResult {")
 anchor = "    func connect() {"
 patch("AvaGram/AvaCallClient.swift", anchor, anchor + """
         if CommandLine.arguments.contains("--ui-test") { return }""")
 anchor = "guard let device, let peer = device.contacts[binding] else { return false }"
 patch("AvaGram/AvaCallClient.swift", anchor, anchor + """
-        if CommandLine.arguments.contains("--ui-test") {
+        if CommandLine.arguments.contains("--ui-test") && !self.qaRealScreen {
             AvaSimulatorChat.mark(video ? "private-video-route" : "private-voice-route")
             return true
         }""")
@@ -132,13 +138,73 @@ extension AvaRingback {
     var qaReleased: Bool { player == nil }
 }
 """)
+with (ui / "AvaGram/AvaCallScreen.swift").open("a") as out:
+    out.write("""
+extension AvaCallScreen {
+    var qaVisible: Bool {
+        guard viewIfLoaded?.window != nil, modalPresentationStyle == .fullScreen,
+              !end.isHidden, end.isEnabled, !call.accepted, !call.requestedMicrophone,
+              !call.waitingForAnswerAction, !call.requested else { return false }
+        return call.caller ? accept.isHidden : (call.incomingReady && !accept.isHidden && accept.isEnabled)
+    }
+
+    func qaEnd() {
+        call.usingSystem = false
+        end.sendActions(for: .touchUpInside)
+    }
+}
+""")
 with (ui / "AvaGram/AvaCallClient.swift").open("a") as out:
     out.write("""
 extension AvaCallClient {
+    private static let qaBob = AvaWire.Device(id: "qa-bob")
+
+    private func qaReportResult(_ completion: @escaping (Error?) -> Void) {
+        // Only CallKit itself is simulated. The production packet verifier,
+        // report completion, presentation and controls still run as usual.
+        completion(nil)
+    }
+
+    func qaScreen(caller: Bool) -> Bool {
+        guard let call = live, call.caller == caller, !call.video, call.peer.id == Self.qaBob.id,
+              let screen, screen.qaVisible, AvaCallScreen.top() === screen else { return false }
+        return true
+    }
+
+    func qaEnd() {
+        if let screen { screen.qaEnd() }
+        else if let call = live { call.usingSystem = false; hangUp() }
+    }
+
+    func qaReceive() {
+        guard let device, live == nil else { return }
+        let bob = Self.qaBob
+        let contact = try! bob.contact
+        var invite = try! bob.packet(kind: "dial", call: UUID().uuidString.lowercased(),
+                                      peer: device.contact, video: false)
+        invite.kind = "incoming"
+        invite.peer = contact.id
+        invite.key = contact.key
+        var invalid = invite
+        invalid.signature = nil
+        self.handle(invalid)
+        if live == nil && screen == nil { AvaSimulatorChat.mark("invalid-incoming-rejected") }
+        self.handle(invite)
+        self.handle(invite)
+        self.openPendingCall()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            let previous = self.screen
+            self.openPendingCall()
+            if let previous, self.screen === previous && self.live?.id == invite.id && self.qaScreen(caller: false) {
+                AvaSimulatorChat.mark("incoming-verified")
+            }
+        }
+    }
+
     func qaBind(_ binding: String?) {
         guard let binding else { self.device = nil; return }
         var alice = AvaWire.Device(id: "qa-alice")
-        alice.contacts[binding] = try! AvaWire.Device(id: "qa-bob").contact
+        alice.contacts[binding] = try! Self.qaBob.contact
         self.device = alice
     }
 
@@ -227,7 +293,48 @@ extension AppDelegate {
                 chat.controllerInteraction?.callPeer(peer, true)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                self.avaCheckProfile(chat, paired: true)
+                self.avaCheckDirectCalls(chat)
+            }
+        }
+    }
+
+    private func avaCheckDirectCalls(_ chat: ChatControllerImpl) {
+        let client = AvaCallClient.shared
+        client.qaRealScreen = true
+        AvaSimulatorChat.mark("quick")
+        AvaSimulatorChat.waitForCapture("quick") {
+            if let item = chat.avaQuickCallItem, item.accessibilityIdentifier == "AvaCall.quickVoice",
+               chat.navigationItem.rightBarButtonItems?.contains(where: { $0 === item }) == true,
+               let action = item.action, UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil) {
+                AvaSimulatorChat.mark("quick-action")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                if client.qaScreen(caller: true) { AvaSimulatorChat.mark("quick-verified") }
+                AvaSimulatorChat.mark("quick-open")
+                AvaSimulatorChat.waitForCapture("quick-open") {
+                    client.qaEnd()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                        self.avaCheckIncomingCall(chat)
+                    }
+                }
+            }
+        }
+    }
+
+    private func avaCheckIncomingCall(_ chat: ChatControllerImpl) {
+        let client = AvaCallClient.shared
+        client.qaReceive()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            AvaSimulatorChat.mark("incoming-open")
+            AvaSimulatorChat.waitForCapture("incoming-open") {
+                client.qaEnd()
+                client.qaRealScreen = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                    if client.live == nil && !(AvaCallScreen.top() is AvaCallScreen) {
+                        AvaSimulatorChat.mark("decline-verified")
+                    }
+                    self.avaCheckProfile(chat, paired: true)
+                }
             }
         }
     }
@@ -242,7 +349,15 @@ extension AppDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                     if paired {
                         AvaCallClient.shared.qaBind(nil)
-                        self.avaCheckProfile(chat, paired: false)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                            if chat.avaQuickCallItem == nil {
+                                AvaSimulatorChat.mark("quick-removed")
+                            }
+                            AvaSimulatorChat.mark("unlinked")
+                            AvaSimulatorChat.waitForCapture("unlinked") {
+                                self.avaCheckProfile(chat, paired: false)
+                            }
+                        }
                     } else {
                         var photo: EngineRawMessage?
                         chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
