@@ -63,8 +63,33 @@ jobs:
           "$tool" x509 -in "$RUNNER_TEMP/receipt.pem" -checkend 21600 -noout
           printf %s test | "$tool" cms -encrypt -binary -aes-256-gcm -outform DER -out "$RUNNER_TEMP/probe.cms" -recip "$RUNNER_TEMP/receipt.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
           echo "CMS=$tool" >> "$GITHUB_ENV"
+      - name: Restore public compiler outputs
+        id: object_cache
+        if: inputs.machine == 'xcode-27'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ava-object-snapshot
+          key: avagram-objects-v1-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}
+      - name: Use a dedicated cache for the public placeholder configuration
+        id: cache_dir
+        if: inputs.machine == 'xcode-27'
+        continue-on-error: true
+        env:
+          CACHE_HIT: ${{ steps.object_cache.outputs.cache-hit }}
+        run: |
+          set -eu
+          # Never cache the checkout, build configuration, output directory or recipient.
+          python3 -B AvaGram/Tests/cache_subset_test.py
+          if [[ "$CACHE_HIT" == true ]]; then
+            mv "$RUNNER_TEMP/ava-object-snapshot" "$RUNNER_TEMP/ava-bazel-work"
+          else
+            mkdir -m 700 "$RUNNER_TEMP/ava-bazel-work"
+          fi
+          echo "path=$RUNNER_TEMP/ava-bazel-work" >> "$GITHUB_OUTPUT"
       - name: Compile the pinned client using public placeholders
         env:
+          AVAGRAM_BAZEL_CACHE: ${{ steps.cache_dir.outputs.path }}
           API_ID: "1"
           API_HASH: "00000000000000000000000000000000"
         run: |
@@ -102,3 +127,20 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
           compression-level: 0
+      # This runs only after publishing the requested artifact. A cache outage
+      # must not turn a verified template or recording into a failed build.
+      - name: Select complete compiler actions within the free storage budget
+        id: subset
+        if: success() && steps.object_cache.outputs.cache-hit != 'true' && steps.cache_dir.outputs.path != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          python3 -B AvaGram/Tools/cache_subset.py "$RUNNER_TEMP/ava-bazel-work" "$RUNNER_TEMP/ava-object-snapshot"
+      - name: Save reusable public objects
+        if: success() && steps.subset.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ava-object-snapshot
+          key: avagram-objects-v1-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}

@@ -4460,6 +4460,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             strongSelf.trailingItemSpaceOffset = 0.0
         }
         
+        // The archive label replaces a much shorter timestamp. Its glyphs are
+        // drawn at their final width before the old date frame starts to move.
+        // Commit the label, its enclosing media and the bubble in one layout.
+        let archiveStatusChanged = strongSelf.appliedItem.map { previous in
+            (previous.message.avaDeleted != nil) != (item.message.avaDeleted != nil)
+        } ?? false
         let themeUpdated = strongSelf.appliedItem?.presentationData.theme.theme !== item.presentationData.theme.theme
         let previousContextFrame = strongSelf.mainContainerNode.frame
         strongSelf.mainContainerNode.frame = CGRect(origin: CGPoint(x: 0.0, y: strongSelf.trailingItemSpaceOffset), size: layout.contentSize)
@@ -4479,7 +4485,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         strongSelf.view.disablesInteractiveTransitionGestureRecognizer = false//!item.context.sharedContext.immediateExperimentalUISettings.unidirectionalSwipeToReply
         
         var animation = animation
-        if strongSelf.mainContextSourceNode.isExtractedToContextPreview {
+        if archiveStatusChanged {
+            animation = .None
+        } else if strongSelf.mainContextSourceNode.isExtractedToContextPreview {
             animation = .System(duration: 0.25, transition: ControlledTransition(duration: 0.25, curve: .easeInOut, interactive: false))
         }
         

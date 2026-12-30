@@ -55,7 +55,7 @@ data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 xcrun simctl launch "$device" "$bundle" --ui-test -AppleLanguages '(ru)' -AppleLocale ru_RU
 wait_for_qa_phase() {
   local phase=$1
-  for i in {1..300}; do
+  for i in {1..720}; do
     if test -f "$data/Documents/qa-$phase"; then return 0; fi
     if compgen -G "$data/Documents/qa-timeout-*" >/dev/null; then break; fi
     sleep 0.25

@@ -97,6 +97,24 @@ fi
 build_number="${AVAGRAM_BUILD_NUMBER:-$((70000 + ${GITHUB_RUN_NUMBER:-1}))}"
 [[ "$build_number" =~ ^[0-9]{1,9}$ ]] || { echo "Invalid build number." >&2; exit 2; }
 flags=()
+# Opt in to an external Bazel disk cache. The ephemeral output base and
+# credentials still disappear with the build workspace. Never share private
+# build results with a public workflow, even if its environment is mis-set.
+if [[ -n "${AVAGRAM_BAZEL_CACHE:-}" ]]; then
+  [[ "$AVAGRAM_BAZEL_CACHE" == /* && "$AVAGRAM_BAZEL_CACHE" != / && ! -L "$AVAGRAM_BAZEL_CACHE" ]] || exit 2
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    python3 - "$config" <<'PYCACHE'
+import json, sys
+from pathlib import Path
+cfg = json.loads(Path(sys.argv[1]).read_bytes())
+if (str(cfg.get("api_id")) != "1" or cfg.get("api_hash") != "0" * 32
+        or cfg.get("bundle_id") != "com.example.AvaGram"):
+    sys.exit("The shared cache is for placeholder-only builds.")
+PYCACHE
+  fi
+  mkdir -p "$AVAGRAM_BAZEL_CACHE"
+  flags+=(--cacheDir="$AVAGRAM_BAZEL_CACHE")
+fi
 xcode_version=$(xcodebuild -version)
 case "$xcode_version" in
   "Xcode 27.1"$'\n'*) ;;

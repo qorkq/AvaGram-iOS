@@ -28,7 +28,7 @@ public enum AvaSimulatorChat {
 
     /// Do not let a slow simctl process photograph the next screen. The
     /// recorder acknowledges every screenshot in this temporary container.
-    public static func waitForCapture(_ name: String, attempts: Int = 500, perform: @escaping () -> Void) {
+    public static func waitForCapture(_ name: String, attempts: Int = 1800, perform: @escaping () -> Void) {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         if FileManager.default.fileExists(atPath: documents.appendingPathComponent("captured-" + name).path) {
             perform()

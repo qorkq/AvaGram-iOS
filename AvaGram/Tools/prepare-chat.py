@@ -48,7 +48,7 @@ patch("AppDelegate.swift", anchor, anchor + """
                                     AvaSimulatorChat.mark("before")
                                     AvaSimulatorChat.waitForCapture("before") {
                                         AvaSimulatorChat.deleteAndVerify(account: account, archive: archive)
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+                                        func inspectDeletion(_ attempts: Int) {
                                             var count = 0
                                             var ordinary = 0
                                             var validAlpha = true
@@ -60,6 +60,10 @@ patch("AppDelegate.swift", anchor, anchor + """
                                                     if abs(item.alpha - (deleted ? 0.82 : 1.0)) > 0.01 { validAlpha = false }
                                                 }
                                             }
+                                            if (count < 3 || ordinary == 0) && attempts > 0 {
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { inspectDeletion(attempts - 1) }
+                                                return
+                                            }
                                             if validAlpha && count > 0 && ordinary > 0 { AvaSimulatorChat.mark("opacity-verified") }
                                             AvaSimulatorChat.mark("visible-" + String(count))
                                             AvaSimulatorChat.mark("after")
@@ -69,6 +73,7 @@ patch("AppDelegate.swift", anchor, anchor + """
                                                 }
                                             }
                                         }
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { inspectDeletion(106) }
                                     }
                                 }
                             }

@@ -12,6 +12,10 @@ The workflows run manually on the public repository's main branch. The client wo
 
 Run `bash AvaGram/Tools/device-test.sh` on macOS to check archive, media and call state. Run `python3 -B AvaGram/Tests/personalize_test.py` with OpenSSL 3 available for offline packaging tests. Run `python3 -B AvaGram/Tests/runtime_config_test.py` on a Mac to verify that the app reads the packaged configuration. It uses synthetic data without contacting Telegram or a calling service.
 
+### Compiler cache
+
+The public ARM workflow can restore a bounded set of Bazel compilation results from the same upstream revision. The device and simulator use different keys. Each snapshot is capped at 3.6 GB before compression. Only complete object or module actions and their associated files are selected. App packages, credentials, generated configuration, compiler logs and the runner workspace are excluded. The build remains usable when GitHub has no cache. The first run populates the cache after uploading the artifact. Use the Bazel process summary in the next run to check actual disk cache hits.
+
 ### Prepare a device template on a Mac
 
 Use a fresh private directory **outside** this repository and a new pair of files for the recipient. Keep the directory for decryption. The following commands assume GitHub CLI and Homebrew OpenSSL 3.
