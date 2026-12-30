@@ -2269,6 +2269,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         self.isActiveValue = true
         self.isActivePromise.set(true)
         self.chatReadHold.didBecomeActive()
+        jerkgramScheduleArchiveStagingMaintenance()
 
         self.resetBadge()
         
@@ -3776,6 +3777,41 @@ private func downloadHTTPData(url: URL) -> Signal<Data, DownloadFileError> {
         return ActionDisposable {
             if !completed.with({ $0 }) {
                 downloadTask.cancel()
+            }
+        }
+    }
+}
+
+final class JerkgramMemorySampler {
+    static let shared = JerkgramMemorySampler()
+
+    private let queue = DispatchQueue(label: "jerkgram.memory.sampler", qos: .utility)
+    private let lock = NSLock()
+    private var isSampling = false
+    private var completions: [String: (Int) -> Void] = [:]
+
+    func sample(consumer: String, _ completion: @escaping (Int) -> Void) {
+        self.lock.lock()
+        self.completions[consumer] = completion
+        if self.isSampling {
+            self.lock.unlock()
+            return
+        }
+        self.isSampling = true
+        self.lock.unlock()
+
+        self.queue.async { [weak self] in
+            let value = getMemoryConsumption()
+            guard let self else { return }
+            self.lock.lock()
+            let completions = Array(self.completions.values)
+            self.completions.removeAll(keepingCapacity: true)
+            self.isSampling = false
+            self.lock.unlock()
+            Queue.mainQueue().async {
+                for completion in completions {
+                    completion(value)
+                }
             }
         }
     }

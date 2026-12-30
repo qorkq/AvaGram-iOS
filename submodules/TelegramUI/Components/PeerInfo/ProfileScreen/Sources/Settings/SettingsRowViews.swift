@@ -11,6 +11,7 @@ import ItemListUI
 import ItemListPeerItem
 import PhoneNumberFormat
 import SettingsModel
+import SettingsUI
 import WalletContext
 import NewsFeedSupport
 import DeviceAccess
@@ -104,13 +105,16 @@ enum SettingsRowBuilder {
                             phone = user.phone ?? ""
                         }
                         let phoneNumber = formatPhoneNumber(context: context, number: phone)
+                        let hidden = jerkgramOwnPhoneHidden(accountPeerId: context.account.peerId.toInt64())
+                        let title = hidden ? strings.Settings_PhoneNumber : strings.Settings_CheckPhoneNumberTitle(phoneNumber).string
+                        let confirmTitle = hidden ? strings.jerkgram.keepCurrentPhoneNumber : strings.Settings_KeepPhoneNumber(phoneNumber).string
                         let anchor = strings.Settings_CheckPhoneNumberFAQAnchor
-                        cardRows.append(notice("phone.notice", title: strings.Settings_CheckPhoneNumberTitle(phoneNumber).string, text: strings.Settings_CheckPhoneNumberText, isWarning: false, linkAction: { link in
+                        cardRows.append(notice("phone.notice", title: title, text: strings.Settings_CheckPhoneNumberText, isWarning: false, linkAction: { link in
                             if case .tap = link {
                                 openFaq(anchor)
                             }
                         }))
-                        cardRows.append(actionRow("phone.action1", title: strings.Settings_KeepPhoneNumber(phoneNumber).string, image: nil, action: .dismissSuggestion(.validatePhoneNumber)))
+                        cardRows.append(actionRow("phone.action1", title: confirmTitle, image: nil, action: .dismissSuggestion(.validatePhoneNumber)))
                         cardRows.append(actionRow("phone.action2", title: strings.Settings_ChangePhoneNumber, image: nil, action: .open(.phoneNumber)))
                     case .validatePassword:
                         cardRows.append(notice("phone.notice", title: strings.Settings_CheckPasswordTitle, text: strings.Settings_CheckPasswordText, isWarning: false, linkAction: { _ in }))
@@ -254,6 +258,15 @@ enum SettingsRowBuilder {
             if !cardRows.isEmpty {
                 sections.append(ProfileSectionStackView.Section(id: "settings.\(section.rawValue)", header: nil, rows: cardRows, footer: nil))
             }
+        }
+        let jerkgramRows = jerkgramSettingsRootEntries(strings: strings, isBotAccount: jerkgramSettingsIsBotAccount(context: context, peer: data.peer)).map { entry in
+            return disclosure("jerkgram.\(entry.page)", icon: entry.icon, title: entry.title, destination: .jerkgram(entry.page))
+        }
+        let adjacentSection: SettingsSection = model.contains(where: { $0.section == .wallet }) ? .wallet : .myProfile
+        if let index = sections.firstIndex(where: { $0.id == "settings.\(adjacentSection.rawValue)" }) {
+            sections.insert(ProfileSectionStackView.Section(id: "settings.jerkgram", header: nil, rows: jerkgramRows, footer: nil), at: index + 1)
+        } else {
+            sections.append(ProfileSectionStackView.Section(id: "settings.jerkgram", header: nil, rows: jerkgramRows, footer: nil))
         }
         return SettingsCardRows(sections: sections, actions: actions, accountMenus: accountMenus)
     }

@@ -19,6 +19,8 @@ struct DeviceTests {
         try inlineEmojiHistory()
         try rapidEmojiEdits()
         try attachmentVersionsAndIsolation()
+        try revisionTools()
+        try selectiveMediaCleanup()
         try advancedRules()
         downloadPriority()
         precondition(AvaWire.validHost("calls.example.org"))
@@ -29,6 +31,126 @@ struct DeviceTests {
         try wire()
         ringback()
         print("PASS • encrypted archive, media, versioning, retention and signed calls")
+    }
+
+    static func revisionTools() throws {
+        func pieces(_ value: String, _ ranges: [NSRange]) -> [String] {
+            ranges.map {
+                guard let part = Range($0, in: value) else { preconditionFailure("Split a grapheme") }
+                return String(value[part])
+            }
+        }
+        let family = "👩🏽‍🚀"
+        let before = "Ждём \(family) в субботу у дома."
+        let after = "Ждём 🧑🏻‍💻 в воскресенье у дома!"
+        let delta = AvaTextDiff.compare(old: before, new: after)
+        precondition(pieces(before, delta.removed) == [family, "субботу", "."])
+        precondition(pieces(after, delta.added) == ["🧑🏻‍💻", "воскресенье", "!"])
+        let prefix = String(repeating: "☀️ День ", count: 3000)
+        let long = AvaTextDiff.compare(old: prefix + "ночь", new: prefix + "утро")
+        precondition(long.added == [NSRange(location: prefix.utf16.count, length: 4)])
+        let a = String(repeating: "🪁", count: 501), b = String(repeating: "🥇", count: 501)
+        let bounded = AvaTextDiff.compare(old: a, new: b)
+        precondition(pieces(a, bounded.removed) == [a] && pieces(b, bounded.added) == [b])
+        let samples = ["", "е\u{308}", "ё", "👨‍👧‍👦", "👨‍👧‍👦!", "a  a", "b\na", "🇬🇪🇷🇺", "№7",
+                       "У дома, у дома", "У дома", "1️⃣ 2️⃣", "A\tB 😅", "A\tC 😅"]
+        func unmarked(_ text: String, _ ranges: [NSRange]) -> String {
+            let result = NSMutableString(string: text)
+            for range in ranges.reversed() {
+                precondition(Range(range, in: text) != nil && range.length > 0)
+                result.deleteCharacters(in: range)
+            }
+            return result as String
+        }
+        for lhs in samples {
+            for rhs in samples {
+                let result = AvaTextDiff.compare(old: lhs, new: rhs)
+                precondition(unmarked(lhs, result.removed) == unmarked(rhs, result.added))
+                if lhs == rhs { precondition(result.removed.isEmpty && result.added.isEmpty) }
+            }
+        }
+        let file = AvaAttachment(resource: "doc", name: "Отчёт за июнь.pdf", kind: "Файл")
+        let revisions = [AvaRevision(text: prefix + "В пятницу\nна каток", editedAt: 1, attachments: [file]),
+                         AvaRevision(text: "В субботу", editedAt: 2, attachments: [])]
+        let row = AvaRecord(key: AvaMessageKey(peer: 5, namespace: 0, number: 2), chat: "Дом", sender: "Юлия",
+                            sentAt: 1, group: nil, viewOnce: false, versions: revisions, capturedAt: Date())
+        let hit = AvaArchiveHit.find(in: row, term: "ПЯТНИЦУ")
+        precondition(hit?.revision == 0 && hit?.excerpt?.hasSuffix("В пятницу на каток") == true)
+        precondition(AvaArchiveHit.find(in: row, term: "отчет")?.file == file.name)
+        precondition(AvaArchiveHit.find(in: row, term: "В ")?.revision == 1)
+        precondition(AvaArchiveHit.find(in: row, term: "юлия")?.revision == 1)
+        precondition(AvaArchiveHit.find(in: row, term: "май") == nil)
+        var deleted = row
+        deleted.removedAt = Date()
+        precondition(deleted.replyExcerpt(draftLength: 0) == "Юлия · В субботу")
+        precondition(deleted.replyExcerpt(draftLength: 4093) == nil)
+        deleted.versions = [AvaRevision(text: "День " + family + " конец", editedAt: 3, attachments: [])]
+        precondition(deleted.replyExcerpt(draftLength: 0, limit: 18) == "Юлия · День …")
+        deleted.chatKind = .secret
+        precondition(deleted.replyExcerpt(draftLength: 0) == nil)
+        print("PASS • word and emoji differences, UTF-16 boundaries, bounded long rewrites, old captions and filenames")
+    }
+
+    static func selectiveMediaCleanup() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let photo = AvaAttachment(resource: "photo", name: "лето.jpg", kind: "Фото", tinyPreview: Data([1]))
+        let voice = AvaAttachment(resource: "voice", name: "вопрос.ogg", kind: "Голосовое")
+        let emoji = AvaAttachment(resource: "emoji/31", name: "emoji", kind: "Стикер", emojiFileId: 31)
+        func row(peer: Int64, number: Int32, edit: Int32 = 1, once: Bool = false) -> AvaRecord {
+            let v = AvaRevision(text: "версия \(edit)", editedAt: edit, attachments: once ? [photo] : [photo, voice],
+                                emojiFiles: once ? nil : [emoji])
+            return AvaRecord(key: AvaMessageKey(peer: peer, namespace: 0, number: number), chat: "Чат", sender: "Автор",
+                             sentAt: 1, group: nil, viewOnce: once, versions: [v], capturedAt: Date(), photoState: once ? .held : nil)
+        }
+        func save(_ r: AvaRecord) throws {
+            try vault.capture(r)
+            for file in r.latest.allResources {
+                try vault.importMedia(r.key, resource: file.resource, length: 30) { _, n in Data(repeating: 1, count: n) }
+            }
+        }
+        let first = row(peer: 7, number: 1), second = row(peer: 8, number: 1), pinned = row(peer: 7, number: 2, once: true)
+        try save(first)
+        try vault.capture(row(peer: 7, number: 1, edit: 2))
+        try save(second)
+        try save(pinned)
+        let snapshot = vault.mediaInventory(peer: 7)
+        precondition(snapshot.total.bytes == 120 && snapshot.total.count == 4 && snapshot.preserved.bytes == 60)
+        precondition(snapshot.messages == 2 && snapshot.revisions == 1 && snapshot.byKind[.photo]?.count == 1)
+        precondition(snapshot.amount(for: [.photo, .voice]).bytes == 60 && snapshot.byKind[.sticker] == nil)
+        let later = row(peer: 7, number: 3)
+        try save(later)
+        let removed = try vault.removeMedia(snapshot, kinds: [.photo, .sticker])
+        precondition(removed.count == 1 && removed.bytes == 30)
+        let again = try vault.removeMedia(snapshot, kinds: [.photo])
+        precondition(again.count == 0)
+        precondition(vault.mediaBytes == 270)
+        let copies = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        precondition(copies.filter { $0.pathExtension == "blob" }.count == 9)
+        vault = try AvaVault(directory: root, secret: secret)
+        try rejects("inventory from a closed vault") { try vault.removeMedia(snapshot, kinds: [.voice]) }
+        for untouched in [second, pinned, later] {
+            precondition(vault.record(untouched.key)?.latest.attachments[0].isStored == true)
+        }
+        try vault.capture(row(peer: 7, number: 1, edit: 3))
+        guard let clean = vault.record(first.key) else { throw TestError.expectedFailure("missing edited text") }
+        precondition(clean.versions.count == 3 && clean.wasCleared(photo.resource))
+        for version in clean.versions {
+            precondition(!version.attachments[0].isStored && version.attachments[0].tinyPreview == nil)
+            precondition(version.attachments[1].isStored && version.emojiFiles?.first?.isStored == true)
+        }
+        try rejects("late MediaBox result") {
+            try vault.importMedia(first.key, resource: photo.resource, length: 30) { _, _ in preconditionFailure() }
+        }
+        precondition(!AvaArchiveOptions().permitsDownload(photo, in: clean, source: .personal, length: 30,
+                                                         on: .wifi, opened: false, showingPage: true, age: 0))
+        let cleared = try vault.removeMedia(vault.mediaInventory(peer: nil), kinds: Set(AvaMediaKind.allCases))
+        precondition(cleared.count == 5 && vault.mediaBytes == 120 && vault.rollingBytes == 90)
+        precondition(vault.record(pinned.key)?.keptPhoto == true)
+        precondition(vault.record(first.key)?.versions.map(\.text) == ["версия 1", "версия 2", "версия 3"])
+        print("PASS • scoped cleanup, snapshots, duplicate references, emoji, text, pinned photos, restart and late arrivals")
     }
 
     static func downloadPriority() {

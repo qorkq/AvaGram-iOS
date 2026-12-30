@@ -138,6 +138,9 @@ public final class AccountContextImpl: AccountContext {
     private var avaProtectionObserver: NSObjectProtocol?
     private var avaUnlockObserver: NSObjectProtocol?
     public let engine: TelegramEngine
+    public let jerkgramLocalAppearance: JerkgramLocalAppearanceStore
+    private var jerkgramAppearanceActiveDisposable: Disposable?
+    private let jerkgramBlockedPeersObserver: JerkgramBlockedPeersObserver?
     
     public let fetchManager: FetchManager
     public let prefetchManager: PrefetchManager?
@@ -318,6 +321,8 @@ public final class AccountContextImpl: AccountContext {
     public private(set) var isPremium: Bool
     
     private var isFrozenDisposable: Disposable?
+    // MARK: Jerkgram PROFILE_OBSERVER_ACCOUNT_REQUESTS_V1
+    private var jerkgramProfileObserverRequestsDisposable: Disposable?
     public private(set) var isFrozen: Bool
     
     public let imageCache: AnyObject?
@@ -339,6 +344,16 @@ public final class AccountContextImpl: AccountContext {
             }
         }
         self.engine = TelegramEngine(account: account)
+        if !temp {
+            self.jerkgramProfileObserverRequestsDisposable = jerkgramProfileObserverManage(
+                account: account,
+                inForeground: sharedContext.applicationBindings.applicationInForeground
+            )
+        }
+        self.jerkgramLocalAppearance = JerkgramLocalAppearanceStore(account: account)
+        self.jerkgramBlockedPeersObserver = sharedContext.applicationBindings.isMainApp && !temp
+            ? JerkgramBlockedPeersObserver(account: account)
+            : nil
         
         self.imageCache = DirectMediaImageCache(account: account)
         
@@ -746,12 +761,20 @@ public final class AccountContextImpl: AccountContext {
                 return try await requestPasscodeAuthentication(context: self, scope: .resource(namespace: request.namespace), lifetime: request.lifetime, biometricReason: self.sharedContext.currentPresentationData.with { $0 }.strings.Wallet_AuthenticationReason, authenticateBiometrics: authenticateBiometrics)
             }
         }
+        if sharedContext.applicationBindings.isMainApp && !temp {
+            self.jerkgramAppearanceActiveDisposable = (sharedContext.activeAccountContexts
+            |> deliverOnMainQueue).start(next: { [weak self] primary, _, _ in
+                guard let self else { return }
+                self.jerkgramLocalAppearance.setActive(primary === self)
+            })
+        }
     }
 
     deinit {
         if let avaProtectionObserver { NotificationCenter.default.removeObserver(avaProtectionObserver) }
         if let avaUnlockObserver { NotificationCenter.default.removeObserver(avaUnlockObserver) }
         MessageWidgetAppConfiguration.set(nil, owner: self.messageWidgetSwitchesOwner)
+        self.jerkgramAppearanceActiveDisposable?.dispose()
         if self.walletContext != nil {
             self.account.walletTransferTasksRunning.set(.single(false))
         }
@@ -773,6 +796,7 @@ public final class AccountContextImpl: AccountContext {
         self.userLimitsConfigurationDisposable?.dispose()
         self.peerNameColorsConfigurationDisposable?.dispose()
         self.isFrozenDisposable?.dispose()
+        self.jerkgramProfileObserverRequestsDisposable?.dispose()
     }
     
     public func storeSecureIdPassword(password: String) {

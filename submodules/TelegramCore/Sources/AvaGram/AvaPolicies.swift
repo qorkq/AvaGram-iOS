@@ -199,7 +199,7 @@ extension AvaArchiveOptions {
     /// changes. Never fetch old references dropped by an edit or a cleanup.
     func permitsDownload(_ item: AvaAttachment, in row: AvaRecord, source: AvaChatKind, length: Int64?,
                          on connection: AvaTransfer?, opened: Bool, showingPage: Bool, age: TimeInterval) -> Bool {
-        guard includes(row.key.peer, kind: source), row.resources[item.resource] == nil,
+        guard includes(row.key.peer, kind: source), !row.wasCleared(item.resource), row.resources[item.resource] == nil,
               row.versions.contains(where: { $0.allResources.contains(where: { $0.resource == item.resource }) }) else { return false }
         let capacity = row.photoState == .held ? AvaVault.maxFileSize : min(AvaVault.maxFileSize, Int64(megabytes) * 1_048_576)
         guard (length ?? 1) > 0, (length ?? 1) <= capacity else { return false }

@@ -30,7 +30,15 @@ final class AvaRecordList: UITableViewController, UISearchResultsUpdating {
     private let archive: AvaArchiveAccess
     private let peer: Int64?
     private var records: [AvaRecord] = []
-    private var visible: [AvaRecord] = []
+    private var visible: [AvaArchiveHit] = []
+    private let searchQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "AvaGram.archive.search"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+    private var searchVersion = 0
     private let selector = UISegmentedControl(items: ["Удалены", "Правки", "1 раз", "Все"])
     private let search = UISearchController(searchResultsController: nil)
     private var request = 0
@@ -79,6 +87,8 @@ final class AvaRecordList: UITableViewController, UISearchResultsUpdating {
                 self.records = rows
                 self.filter()
             case .failure:
+                self.searchVersion += 1
+                self.searchQueue.cancelAllOperations()
                 self.records = []
                 self.visible = []
                 self.tableView.reloadData()
@@ -112,20 +122,32 @@ final class AvaRecordList: UITableViewController, UISearchResultsUpdating {
     @objc private func filter() {
         let term = search.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let segment = selector.selectedSegmentIndex
-        visible = records.filter { row in
-            switch segment {
-            case 0: if row.removedAt == nil { return false }
-            case 1: if !row.isEdited { return false }
-            case 2: if !row.viewOnce { return false }
-            default: break
-            }
-            if term.isEmpty { return true }
-            return row.chat.localizedCaseInsensitiveContains(term) || row.sender.localizedCaseInsensitiveContains(term) ||
-                row.versions.contains { revision in
-                    revision.text.localizedCaseInsensitiveContains(term) ||
-                    revision.attachments.contains { $0.name.localizedCaseInsensitiveContains(term) }
+        searchVersion += 1
+        let expected = searchVersion
+        searchQueue.cancelAllOperations()
+        let operation = BlockOperation()
+        operation.addExecutionBlock { [weak self, weak operation, records] in
+            var hits: [AvaArchiveHit] = []
+            for row in records {
+                guard operation?.isCancelled == false else { return }
+                switch segment {
+                case 0: if row.removedAt == nil { continue }
+                case 1: if !row.isEdited { continue }
+                case 2: if !row.viewOnce { continue }
+                default: break
                 }
+                if let hit = AvaArchiveHit.find(in: row, term: term) { hits.append(hit) }
+            }
+            DispatchQueue.main.async { [weak self, hits] in
+                guard let self, self.searchVersion == expected else { return }
+                self.visible = hits
+                self.displayResults(term: term, segment: segment)
+            }
         }
+        searchQueue.addOperation(operation)
+    }
+
+    private func displayResults(term: String, segment: Int) {
         let prompts = ["Здесь появятся сообщения, которые исчезли из чата после сохранения на этом iPhone.",
                        "Здесь появятся сообщения, для которых сохранилось несколько версий.",
                        "Здесь появятся сохранённые одноразовые медиа. Чтобы добавить фото до просмотра, удерживайте его в чате и выберите «Сохранить в AvaGram».",
@@ -137,16 +159,19 @@ final class AvaRecordList: UITableViewController, UISearchResultsUpdating {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { visible.count }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let row = visible[indexPath.row]
+        let hit = visible[indexPath.row]
+        let row = hit.record
+        let version = row.versions[hit.revision]
         let cell = tableView.dequeueReusableCell(withIdentifier: "message") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "message")
         var data = cell.defaultContentConfiguration()
-        let labels = row.latest.attachments.map { $0.kind + ($0.isStored ? "" : " · без файла") }
+        let labels = version.attachments.map { $0.kind + ($0.isStored ? "" : " · без файла") }
         let name = peer == nil && row.chat != row.sender ? "\(row.chat) · \(row.sender)" : row.sender
         let date = avaDate(row.sentAt)
         data.text = name
         data.textProperties.font = .preferredFont(forTextStyle: .headline)
         data.textProperties.numberOfLines = 2
-        data.secondaryText = [row.latest.text, labels.joined(separator: ", "), date].filter { !$0.isEmpty }.joined(separator: "\n")
+        let context = hit.revision < row.versions.count - 1 ? "Версия \(hit.revision + 1) из \(row.versions.count) · " : ""
+        data.secondaryText = [context + (hit.file ?? hit.excerpt ?? version.text), labels.joined(separator: ", "), date].filter { !$0.isEmpty }.joined(separator: "\n")
         data.secondaryTextProperties.numberOfLines = 4
         data.secondaryTextProperties.color = .secondaryLabel
         data.image = UIImage(systemName: row.viewOnce ? "1.circle" : row.removedAt != nil ? "trash" : row.isEdited ? "pencil.circle" : "bubble.left")
@@ -159,9 +184,118 @@ final class AvaRecordList: UITableViewController, UISearchResultsUpdating {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let record = visible[indexPath.row]
-        let detail = AvaRecordDetail(archive: archive, record: record)
+        guard visible.indices.contains(indexPath.row) else { return }
+        let hit = visible[indexPath.row]
+        let detail = AvaRecordDetail(archive: archive, record: hit.record, match: hit.revision)
         navigationController?.pushViewController(detail, animated: true)
+    }
+}
+
+/// The two texts are always kept separate. Even with colour filters or
+/// VoiceOver, "Было" and "Стало" describe which revision is being read.
+final class AvaEditComparison: UITableViewController {
+    private let previous: AvaRevision
+    private let after: AvaRevision
+    private let original: AvaRevision?
+    private var before: AvaRevision
+    private var difference: AvaTextDiff
+
+    init(before: AvaRevision, after: AvaRevision, original: AvaRevision?) {
+        self.previous = before
+        self.before = before
+        self.after = after
+        self.original = original
+        self.difference = AvaTextDiff.compare(old: before.text, new: after.text)
+        super.init(style: .insetGrouped)
+        title = "Что изменилось"
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.largeTitleDisplayMode = .never
+        if original != nil {
+            let control = UISegmentedControl(items: ["С предыдущей", "С исходной"])
+            control.selectedSegmentIndex = 0
+            control.addTarget(self, action: #selector(changeSource(_:)), for: .valueChanged)
+            let header = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 48))
+            control.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(control)
+            NSLayoutConstraint.activate([
+                control.leadingAnchor.constraint(equalTo: header.layoutMarginsGuide.leadingAnchor),
+                control.trailingAnchor.constraint(equalTo: header.layoutMarginsGuide.trailingAnchor),
+                control.centerYAnchor.constraint(equalTo: header.centerYAnchor)
+            ])
+            tableView.tableHeaderView = header
+        }
+    }
+
+    @objc private func changeSource(_ sender: UISegmentedControl) {
+        before = sender.selectedSegmentIndex == 1 ? original ?? previous : previous
+        difference = AvaTextDiff.compare(old: before.text, new: after.text)
+        tableView.reloadData()
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        let version = section == 0 ? before : after
+        return 1 + version.attachments.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let version = section == 0 ? before : after
+        return (section == 0 ? "Было" : "Стало") + " · " + avaDate(version.editedAt)
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 1 else { return nil }
+        var lines: [String] = []
+        if !difference.removed.isEmpty { lines.append("Зачёркнуто то, что убрали.") }
+        if !difference.added.isEmpty { lines.append("Подчёркнуто то, что добавили.") }
+        if before.text == after.text, before.entities != after.entities { lines.append("Изменились оформление или эмодзи.") }
+        if before.attachments.map(\.resource) != after.attachments.map(\.resource) { lines.append("Изменились вложения.") }
+        return lines.joined(separator: "\n")
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        let old = indexPath.section == 0
+        let version = old ? before : after
+        var data = cell.defaultContentConfiguration()
+        data.textProperties.numberOfLines = 0
+        data.secondaryTextProperties.numberOfLines = 0
+        if indexPath.row == 0 {
+            if version.text.isEmpty {
+                data.text = "Без текста"
+                data.textProperties.color = .secondaryLabel
+            } else {
+                let ranges = old ? difference.removed : difference.added
+                let text = NSMutableAttributedString(string: version.text)
+                let tint: UIColor = old ? .systemRed : .systemGreen
+                let mark: NSAttributedString.Key = old ? .strikethroughStyle : .underlineStyle
+                for range in ranges {
+                    text.addAttributes([.backgroundColor: tint.withAlphaComponent(0.18), mark: NSUnderlineStyle.single.rawValue], range: range)
+                }
+                data.attributedText = text
+                if !ranges.isEmpty {
+                    let modified = ranges.map { (version.text as NSString).substring(with: $0) }.joined(separator: ", ")
+                    cell.accessibilityLabel = version.text + (old ? ". Убрали. " : ". Добавили. ") + modified
+                }
+            }
+        } else {
+            let item = version.attachments[indexPath.row - 1]
+            let other = old ? after : before
+            let retained = other.attachments.contains { $0.resource == item.resource }
+            data.text = item.name
+            data.secondaryText = item.kind + (retained ? " · без изменений" : old ? " · убрали" : " · добавили")
+            data.image = UIImage(systemName: retained ? "paperclip" : old ? "minus.circle" : "plus.circle")
+            data.imageProperties.tintColor = retained ? .secondaryLabel : old ? .systemRed : .systemGreen
+        }
+        cell.contentConfiguration = data
+        return cell
     }
 }
 
@@ -247,11 +381,15 @@ final class AvaRecordDetail: UITableViewController {
     private var versions: [AvaRevision]
     private var exporting = false
     private var actions: AvaMediaActions?
+    private var initialSection: Int?
 
-    init(archive: AvaArchiveAccess, record: AvaRecord) {
+    init(archive: AvaArchiveAccess, record: AvaRecord, match: Int? = nil) {
         self.archive = archive
         self.record = record
         versions = Array(record.versions.reversed())
+        if let match, record.versions.indices.contains(match), match < record.versions.count - 1 {
+            initialSection = record.versions.count - match - 1
+        }
         super.init(style: .insetGrouped)
         title = record.sender
     }
@@ -265,6 +403,15 @@ final class AvaRecordDetail: UITableViewController {
         tableView.addGestureRecognizer(hold)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshRecord), name: .avaArchiveChanged, object: nil)
         refreshActions()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let section = initialSection, versions.indices.contains(section), tableView.numberOfRows(inSection: section) > 0 {
+            initialSection = nil
+            tableView.layoutIfNeeded()
+            tableView.scrollToRow(at: IndexPath(row: 0, section: section), at: .top, animated: false)
+        }
     }
 
     private func refreshActions() {
@@ -314,7 +461,7 @@ final class AvaRecordDetail: UITableViewController {
     override func numberOfSections(in tableView: UITableView) -> Int { versions.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         let version = versions[section]
-        return version.attachments.count + (version.text.isEmpty ? 0 : 1)
+        return version.attachments.count + (version.text.isEmpty ? 0 : 1) + (section + 1 < versions.count ? 1 : 0)
     }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         let lead: String
@@ -344,7 +491,12 @@ final class AvaRecordDetail: UITableViewController {
     private func attachment(_ index: IndexPath) -> AvaAttachment? {
         let version = versions[index.section]
         let i = index.row - (version.text.isEmpty ? 0 : 1)
-        return i < 0 ? nil : version.attachments[i]
+        return version.attachments.indices.contains(i) ? version.attachments[i] : nil
+    }
+
+    private func isComparison(_ index: IndexPath) -> Bool {
+        let version = versions[index.section]
+        return index.section + 1 < versions.count && index.row == version.attachments.count + (version.text.isEmpty ? 0 : 1)
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -352,14 +504,19 @@ final class AvaRecordDetail: UITableViewController {
         var data = cell.defaultContentConfiguration()
         data.textProperties.numberOfLines = 0
         data.secondaryTextProperties.numberOfLines = 0
-        if let item = attachment(indexPath) {
+        if isComparison(indexPath) {
+            data.text = versions.count == 2 ? "Сравнить версии" : "Сравнить с предыдущей"
+            data.textProperties.color = .systemBlue
+            data.image = UIImage(systemName: "arrow.left.arrow.right")
+            cell.accessoryType = .disclosureIndicator
+        } else if let item = attachment(indexPath) {
             data.text = item.name
             data.image = UIImage(systemName: item.isStored ? "paperclip" : "icloud.slash")
             if let bytes = item.bytes {
                 data.secondaryText = item.kind + " · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
                 cell.accessoryType = .disclosureIndicator
             } else {
-                data.secondaryText = "Файл не попал в архив. Возможно, он ещё загружается или превышает лимит."
+                data.secondaryText = record.wasCleared(item.resource) ? "Файл удалён при очистке архива." : "Файл не попал в архив. Возможно, он ещё загружается или превышает лимит."
                 cell.selectionStyle = .none
             }
         } else {
@@ -373,6 +530,13 @@ final class AvaRecordDetail: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if isComparison(indexPath) {
+            let before = versions[indexPath.section + 1]
+            let after = versions[indexPath.section]
+            let original = indexPath.section + 2 < versions.count ? versions.last : nil
+            navigationController?.pushViewController(AvaEditComparison(before: before, after: after, original: original), animated: true)
+            return
+        }
         guard let item = attachment(indexPath) else {
             UIPasteboard.general.setItems([["public.utf8-plain-text": versions[indexPath.section].text]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
             avaAlert("Текст скопирован", "Через две минуты iPhone очистит эту копию из буфера обмена.")

@@ -6,6 +6,7 @@ import TelegramPresentationData
 import TelegramCore
 import PhoneNumberFormat
 import ItemListUI
+import SettingsUI
 import SwiftSignalKit
 import PhotoResources
 import ItemListPeerItem
@@ -22,6 +23,7 @@ enum SettingsSection: Int, CaseIterable {
     case accounts
     case myProfile
     case wallet
+    case ghostbase
     case proxy
     case apps
     case shortcuts
@@ -36,6 +38,8 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
         return []
     }
     
+    let hideOwnPhone = jerkgramOwnPhoneHidden(accountPeerId: context.account.peerId.toInt64())
+    let isBotAccount = jerkgramSettingsIsBotAccount(context: context, peer: data.peer)
     var items: [SettingsSection: [PeerInfoScreenItem]] = [:]
     for section in SettingsSection.allCases {
         items[section] = []
@@ -91,12 +95,12 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
             }))
         } else if settings.suggestPhoneNumberConfirmation, case let .user(peer) = data.peer {
             let phoneNumber = formatPhoneNumber(context: context, number: peer.phone ?? "")
-            items[.phone]!.append(PeerInfoScreenInfoItem(id: 0, title: presentationData.strings.Settings_CheckPhoneNumberTitle(phoneNumber).string, text: .markdown(presentationData.strings.Settings_CheckPhoneNumberText), linkAction: { link in
+            items[.phone]!.append(PeerInfoScreenInfoItem(id: 0, title: hideOwnPhone ? presentationData.strings.Settings_PhoneNumber : presentationData.strings.Settings_CheckPhoneNumberTitle(phoneNumber).string, text: .markdown(presentationData.strings.Settings_CheckPhoneNumberText), usesContainerBackground: true, linkAction: { link in
                 if case .tap = link {
                     interaction.openFaq(presentationData.strings.Settings_CheckPhoneNumberFAQAnchor)
                 }
             }))
-            items[.phone]!.append(PeerInfoScreenActionItem(id: 1, text: presentationData.strings.Settings_KeepPhoneNumber(phoneNumber).string, action: {
+            items[.phone]!.append(PeerInfoScreenActionItem(id: 1, text: hideOwnPhone ? presentationData.strings.jerkgram.keepCurrentPhoneNumber : presentationData.strings.Settings_KeepPhoneNumber(phoneNumber).string, action: {
                 let _ = context.engine.notices.dismissServerProvidedSuggestion(suggestion: ServerProvidedSuggestion.validatePhoneNumber.id).startStandalone()
             }))
             items[.phone]!.append(PeerInfoScreenActionItem(id: 2, text: presentationData.strings.Settings_ChangePhoneNumber, action: {
@@ -154,7 +158,14 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
         items[.myProfile]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_MyProfile, icon: PresentationResourcesSettings.myProfile, action: {
             interaction.openSettings(.profile)
         }))
-        
+
+        for entry in jerkgramSettingsRootEntries(strings: presentationData.strings, isBotAccount: isBotAccount) {
+            items[.ghostbase]!.append(PeerInfoScreenDisclosureItem(id: entry.id, text: entry.title, icon: entry.icon, action: {
+                UserDefaults.standard.set(entry.page, forKey: "jerkgram.Settings.InitialPage")
+                interaction.openSettings(.ghostbase)
+            }))
+        }
+
         if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
             let balanceText: NSAttributedString
             if let balance = settings.walletBalance, balance > 10_000_000 {
@@ -232,9 +243,11 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_SavedMessages, icon: PresentationResourcesSettings.savedMessages, action: {
         interaction.openSettings(.savedMessages)
     }))
-    items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.CallSettings_RecentCalls, icon: PresentationResourcesSettings.recentCalls, action: {
-        interaction.openSettings(.recentCalls)
-    }))
+    if !isBotAccount {
+        items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.CallSettings_RecentCalls, icon: PresentationResourcesSettings.recentCalls, action: {
+            interaction.openSettings(.recentCalls)
+        }))
+    }
     // Premium from the settings data's own account peer, which rebuilds these rows: `context.isPremium` follows it later,
     // so a purchase made here would leave Contacts' row out while the tab bar already swapped Contacts for News.
     var isAccountPremium = context.isPremium
@@ -489,7 +502,8 @@ func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, conte
     }
     
     if case let .user(user) = data.peer {
-        items[.info]!.append(PeerInfoScreenDisclosureItem(id: ItemPhoneNumber, label: .text(user.phone.flatMap({ formatPhoneNumber(context: context, number: $0) }) ?? ""), text: presentationData.strings.Settings_PhoneNumber, icon: PresentationResourcesSettings.recentCalls, action: {
+        let hideOwnPhone = user.id == context.account.peerId && jerkgramOwnPhoneHidden(accountPeerId: context.account.peerId.toInt64())
+        items[.info]!.append(PeerInfoScreenDisclosureItem(id: ItemPhoneNumber, label: .text(hideOwnPhone ? "" : (user.phone.flatMap({ formatPhoneNumber(context: context, number: $0) }) ?? "")), text: presentationData.strings.Settings_PhoneNumber, icon: PresentationResourcesSettings.recentCalls, action: {
             interaction.openSettings(.phoneNumber)
         }))
     }

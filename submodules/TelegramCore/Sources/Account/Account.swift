@@ -5,6 +5,7 @@ import MtProtoKit
 internal import TelegramApi
 import CryptoUtils
 import EncryptionProvider
+import JerkgramCore
 
 private let accountRecordToActiveKeychainId = Atomic<[AccountRecordId: Int]>(value: [:])
 
@@ -321,7 +322,8 @@ public func accountWithId(accountManager: AccountManager<TelegramAccountManagerT
         isReadOnly: false,
         useCopy: false,
         useCaches: !supplementary,
-        removeDatabaseOnError: !supplementary
+        removeDatabaseOnError: !supplementary,
+        preserveEncryptedDatabaseOnKeyFailure: true
     )
     
     return postbox
@@ -397,7 +399,10 @@ public func accountWithId(accountManager: AccountManager<TelegramAccountManagerT
                                     |> mapToSignal { phoneNumber in
                                         return initializedNetwork(accountId: id, arguments: networkArguments, supplementary: supplementary, datacenterId: Int(authorizedState.masterDatacenterId), keychain: keychain, basePath: path, testingEnvironment: authorizedState.isTestingEnvironment, languageCode: localizationSettings?.primaryComponent.languageCode, proxySettings: proxySettings, networkSettings: networkSettings, networkEngine: networkEngine, phoneNumber: phoneNumber, useRequestTimeoutTimers: useRequestTimeoutTimers, appConfiguration: appConfig, awaitsLaunchLead: !supplementary)
                                         |> map { network -> AccountResult in
-                                            return .authorized(Account(accountManager: accountManager, id: id, basePath: path, testingEnvironment: authorizedState.isTestingEnvironment, postbox: postbox, network: network, networkArguments: networkArguments, peerId: authorizedState.peerId, auxiliaryMethods: auxiliaryMethods, supplementary: supplementary, isSupportUser: isSupportUser, useLeanSyncCore: useLeanSyncCore))
+                                            let account = Account(accountManager: accountManager, id: id, basePath: path, testingEnvironment: authorizedState.isTestingEnvironment, postbox: postbox, network: network, networkArguments: networkArguments, peerId: authorizedState.peerId, auxiliaryMethods: auxiliaryMethods, supplementary: supplementary, isSupportUser: isSupportUser, useLeanSyncCore: useLeanSyncCore)
+                                            // MARK: Jerkgram PROFILE_OBSERVER_ACCOUNT_KEY_V1
+                                            if !supplementary { jerkgramProfileObserverRegister(account: account, encryptionParameters: encryptionParameters) }
+                                            return .authorized(account)
                                         }
                                     }
                                 case _:
@@ -995,6 +1000,87 @@ public enum AccountNetworkState: Equatable {
     case online(proxy: AccountNetworkProxyState?)
 }
 
+public enum JerkgramActivityGhostRuntime {
+    // Kept for existing settings projection callers; policy updates publish
+    // their account snapshot directly and have no global cache to invalidate.
+    public static func invalidate() {
+    }
+
+    public static func shouldSuppress(accountPeerId: PeerId, peerId: PeerId, _ activity: PeerInputActivity) -> Bool {
+        let flag: JerkgramGhostFlag
+        switch activity {
+        case .typingText:
+            flag = .typingActions
+        case .recordingVoice, .recordingInstantVideo:
+            flag = .recordingActions
+        case .uploadingFile(_), .uploadingPhoto(_), .uploadingVideo(_), .uploadingInstantVideo(_):
+            flag = .uploadingActions
+        case .choosingSticker:
+            flag = .stickerActivity
+        case .playingGame:
+            flag = .gameActivity
+        case .interactingWithEmoji(_, _, _), .seeingEmojiInteraction(_):
+            flag = .emojiActivity
+        default:
+            return false
+        }
+        return JerkgramGhostModePolicy.shared.shouldSuppress(
+            accountPeerId: accountPeerId.toInt64(), peerId: peerId.toInt64(), flag: flag)
+    }
+}
+
+public enum JerkgramHotSettings {
+    public static let keys: Set<String> = [
+        "jerkgram.Appearance.MessageSeconds",
+        "jerkgram.GhostMode.ScheduledSend",
+        "jerkgram.Messages.SendTextStyle",
+        "jerkgram.Messages.ShowDeleted",
+        "jerkgram.Messages.ShowEditHistory",
+        "jerkgram.ProtectedContent.AllowScreenRecording",
+        "jerkgram.ProtectedContent.AllowScreenshots",
+        "jerkgram.ProtectedContent.ChatCopy",
+        "jerkgram.ProtectedContent.ChatForward",
+        "jerkgram.ProtectedContent.ChatSave",
+        "jerkgram.ProtectedContent.Enabled",
+        "jerkgram.ProtectedContent.GalleryCopy",
+        "jerkgram.ProtectedContent.GallerySave",
+        "jerkgram.ProtectedContent.GalleryShare",
+        "jerkgram.ProtectedContent.OneTimeSave",
+        "jerkgram.ProtectedContent.OneTimeScreenRecording",
+        "jerkgram.ProtectedContent.OneTimeScreenshots",
+    ]
+    private static let lock = NSLock()
+    private static var snapshot: [String: Any]?
+
+    public static func invalidate() {
+        self.lock.lock()
+        self.snapshot = nil
+        self.lock.unlock()
+    }
+
+    public static func invalidate(changedKeys: Set<String>) {
+        guard !changedKeys.isDisjoint(with: self.keys) else { return }
+        self.invalidate()
+    }
+
+    public static func object(forKey key: String) -> Any? {
+        precondition(self.keys.contains(key))
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        if self.snapshot == nil {
+            let defaults = UserDefaults.standard
+            var values: [String: Any] = [:]
+            for key in self.keys {
+                if let value = defaults.object(forKey: key) {
+                    values[key] = value
+                }
+            }
+            self.snapshot = values
+        }
+        return self.snapshot?[key]
+    }
+}
+
 public final class AccountAuxiliaryMethods {
     public let fetchResource: (Postbox, MediaResource, Signal<[(Range<Int64>, MediaBoxFetchPriority)], NoError>, MediaResourceFetchParameters?) -> Signal<MediaResourceDataFetchResult, MediaResourceDataFetchError>?
     public let fetchResourceMediaReferenceHash: (MediaResource) -> Signal<Data?, NoError>
@@ -1240,24 +1326,63 @@ public enum NetworkSpeedLimitedEvent {
     case download(DownloadSubject)
 }
 
+private func ghostBaseBotSafeModeEnabled(_ peerId: PeerId) -> Bool {
+    return UserDefaults.standard.bool(
+        forKey: "jerkgram.BotAccount.\(peerId.toInt64())"
+    )
+}
+
+private func ghostBaseBotSafeRecord(
+    peerId: PeerId,
+    event: String
+) {
+    let timestamp = Int64(Date().timeIntervalSince1970)
+    let value = "BOTSAFE1 t=\(timestamp) peer=\(peerId.toInt64()) \(event)"
+    UserDefaults.standard.set(value, forKey: "jerkgram.BotSafe.LastEvent")
+    UserDefaults.standard.set(
+        value,
+        forKey: "jerkgram.BotSafe.LastEvent.\(peerId.toInt64())"
+    )
+    Logger.shared.log("BOTSAFE1", value)
+}
+
 public class Account {
     static let sharedQueue = Queue(name: "Account-Shared")
     
     public let id: AccountRecordId
     public let basePath: String
     public let testingEnvironment: Bool
+    private let botBridgeDiagnostics = BotBridgeDiagnosticOwner()
     public let supplementary: Bool
     public let isSupportUser: Bool
     public let postbox: Postbox
     public let network: Network
     public let networkArguments: NetworkInitializationArguments
     public let peerId: PeerId
+    private let ghostModePolicyRegistration: JerkgramGhostModePolicy.Registration
+    private let jerkgramArchiveRegistration: JerkgramArchiveAccountRegistration
+
+    /// Exact live Account, not a peer-only/current-account guess.
+    public func jerkgramArchiveAccessAllowed() -> Bool {
+        return self.jerkgramArchiveRegistration.allowsAccess
+    }
+
     
     public let auxiliaryMethods: AccountAuxiliaryMethods
     
     private let serviceQueue = Queue()
     
     private let accountManager: AccountManager<TelegramAccountManagerTypes>
+
+    // Queried only when a send includes a locally retained deleted reply.
+    // The app language may differ from the device language.
+    func jerkgramDeletedReplyLanguageCode() -> Signal<String, NoError> {
+        return self.accountManager.sharedData(keys: [SharedDataKeys.localizationSettings])
+        |> take(1)
+        |> map { data in
+            return data.entries[SharedDataKeys.localizationSettings]?.get(LocalizationSettings.self)?.primaryComponent.languageCode ?? "en"
+        }
+    }
     public private(set) var stateManager: AccountStateManager!
     private(set) var contactSyncManager: ContactSyncManager!
     public private(set) var callSessionManager: CallSessionManager!
@@ -1362,6 +1487,21 @@ public class Account {
         self.network = network
         self.networkArguments = networkArguments
         self.peerId = peerId
+        // Load before creating any account-owned consumers, and pin until all
+        // managed operations are disposed by Account deinit.
+        self.ghostModePolicyRegistration = JerkgramGhostModePolicy.shared.retain(accountPeerId: peerId.toInt64())
+        self.jerkgramArchiveRegistration = JerkgramCaptureRecorder.registerAccount(namespace: accountManager,
+            recordId: id.int64, storageOwner: postbox, mediaOwner: postbox.mediaBox, accountPeerId: peerId.toInt64(),
+            testing: testingEnvironment, supplementary: supplementary)
+
+
+        let ghostBaseBotSafeMode = ghostBaseBotSafeModeEnabled(peerId)
+        if ghostBaseBotSafeMode {
+            ghostBaseBotSafeRecord(
+                peerId: peerId,
+                event: "account init: quarantine enabled"
+            )
+        }
         
         self.auxiliaryMethods = auxiliaryMethods
         self.supplementary = supplementary
@@ -1373,7 +1513,7 @@ public class Account {
         
         self.peerInputActivityManager = PeerInputActivityManager()
         
-        if !supplementary {
+        if !supplementary && !ghostBaseBotSafeMode {
             self.filteredStorySubscriptionsContext = StorySubscriptionsContext(accountPeerId: peerId, postbox: postbox, network: network, isHidden: false)
             self.hiddenStorySubscriptionsContext = StorySubscriptionsContext(accountPeerId: peerId, postbox: postbox, network: network, isHidden: true)
         } else {
@@ -1396,35 +1536,76 @@ public class Account {
             self?.resetPeerHoleManagement?(peerId)
         }
         
-        self.taskManager = AccountTaskManager(
-            accountId: id,
-            stateManager: self.stateManager,
-            accountManager: accountManager,
-            appVersion: networkArguments.appVersion,
-            polledChannel: { [weak viewTracker = self.viewTracker] peerId in
-                return viewTracker?.polledChannel(peerId: peerId) ?? .complete()
-            },
-            mediaReferenceRevalidationContext: self.mediaReferenceRevalidationContext,
-            isMainApp: !supplementary,
-            testingEnvironment: testingEnvironment
-        )
+        if ghostBaseBotSafeMode {
+            self.taskManager = nil
+            ghostBaseBotSafeRecord(
+                peerId: peerId,
+                event: "AccountTaskManager blocked"
+            )
+        } else {
+            self.taskManager = AccountTaskManager(
+                accountId: id,
+                stateManager: self.stateManager,
+                accountManager: accountManager,
+                appVersion: networkArguments.appVersion,
+                polledChannel: { [weak viewTracker = self.viewTracker] peerId in
+                    return viewTracker?.polledChannel(peerId: peerId) ?? .complete()
+                },
+                mediaReferenceRevalidationContext: self.mediaReferenceRevalidationContext,
+                isMainApp: !supplementary,
+                testingEnvironment: testingEnvironment
+            )
+        }
         
         self.contactSyncManager = ContactSyncManager(postbox: postbox, network: network, accountPeerId: peerId, stateManager: self.stateManager)
         self.localInputActivityManager = PeerInputActivityManager()
+        let ghostBasePresenceSignal: Signal<Bool, NoError>
+        if ghostBaseBotSafeMode {
+            ghostBasePresenceSignal = .single(false)
+        } else {
+            ghostBasePresenceSignal = self.shouldKeepOnlinePresence.get()
+        }
         // Filter only the public status stream. The account manager, foreground
         // synchronisation, transport keepalives and calls must remain connected.
-        let visiblePresence = combineLatest(self.shouldKeepOnlinePresence.get(), self.avaPreferences.privacy.get())
+        let visiblePresence = combineLatest(ghostBasePresenceSignal, self.avaPreferences.privacy.get())
         |> map { foreground, privacy -> Bool in foreground && !privacy.hidesPresence }
         |> distinctUntilChanged
         self.accountPresenceManager = AccountPresenceManager(shouldKeepOnlinePresence: visiblePresence, network: network)
         #if os(iOS)
-        // iOS only for now: the Rust engine is the macOS default, and its online keepalive cadence
-        // (pings every 1-2 s while the account is in front) has not been measured there.
-        network.isUserOnline.set(self.shouldKeepOnlinePresence.get())
+        network.isUserOnline.set(ghostBasePresenceSignal)
         #endif
         let _ = (postbox.transaction { transaction -> Void in
             transaction.updatePeerPresencesInternal(presences: [peerId: TelegramUserPresence(status: .present(until: Int32.max - 1), lastActivity: 0)], merge: { _, updated in return updated })
             transaction.setNeedsPeerGroupMessageStatsSynchronization(groupId: Namespaces.PeerGroup.archive, namespace: Namespaces.Message.Cloud)
+
+            if ghostBaseBotSafeMode {
+                var removedRootHoles = 0
+                for hole in transaction.allChatListHoles(groupId: .root) {
+                    transaction.replaceChatListHole(
+                        groupId: .root,
+                        index: hole.index,
+                        hole: nil
+                    )
+                    removedRootHoles += 1
+                }
+
+                var removedArchiveHoles = 0
+                for hole in transaction.allChatListHoles(
+                    groupId: Namespaces.PeerGroup.archive
+                ) {
+                    transaction.replaceChatListHole(
+                        groupId: Namespaces.PeerGroup.archive,
+                        index: hole.index,
+                        hole: nil
+                    )
+                    removedArchiveHoles += 1
+                }
+
+                ghostBaseBotSafeRecord(
+                    peerId: peerId,
+                    event: "local chat-list holes closed root=\(removedRootHoles) archive=\(removedArchiveHoles)"
+                )
+            }
         }).start()
         self.notificationAutolockReportManager = NotificationAutolockReportManager(deadline: self.autolockReportDeadline.get(), network: network)
         self.autolockReportDeadline.set(
@@ -1435,7 +1616,7 @@ public class Account {
         self.messageMediaPreuploadManager = MessageMediaPreuploadManager()
         self.pendingMessageManager = PendingMessageManager(network: network, postbox: postbox, accountPeerId: peerId, auxiliaryMethods: auxiliaryMethods, stateManager: self.stateManager, localInputActivityManager: self.localInputActivityManager, messageMediaPreuploadManager: self.messageMediaPreuploadManager, revalidationContext: self.mediaReferenceRevalidationContext)
         let _ = _internal_failStaleEphemeralOutgoingMessages(postbox: postbox).start()
-        if !supplementary {
+        if !supplementary && !ghostBaseBotSafeMode {
             self.pendingStoryManager = PendingStoryManager(postbox: postbox, network: network, accountPeerId: peerId, stateManager: self.stateManager, messageMediaPreuploadManager: self.messageMediaPreuploadManager, revalidationContext: self.mediaReferenceRevalidationContext, auxiliaryMethods: self.auxiliaryMethods)
         } else {
             self.pendingStoryManager = nil
@@ -1446,12 +1627,30 @@ public class Account {
         self.network.loggedOut = { [weak self] in
             Logger.shared.log("Account", "network logged out")
             if let strongSelf = self {
+                if ghostBaseBotSafeMode {
+                    ghostBaseBotSafeRecord(
+                        peerId: peerId,
+                        event: "network loggedOut callback"
+                    )
+                }
+                strongSelf.botBridgeDiagnostics.lifecycle(.serverLogout)
+                strongSelf.stateManager.jerkgramCancelBotBridgeHistory(reason: .loggedOut)
+                strongSelf.jerkgramArchiveRegistration.retire()
                 strongSelf._loggedOut.set(true)
                 strongSelf.callSessionManager.dropAll()
             }
         }
         self.network.didReceiveSoftAuthResetError = { [weak self] in
-            self?.postSmallLogIfNeeded()
+            self?.botBridgeDiagnostics.lifecycle(.softReset, terminal: false)
+            self?.stateManager.jerkgramCancelBotBridgeHistory(reason: .softReset)
+            if ghostBaseBotSafeMode {
+                ghostBaseBotSafeRecord(
+                    peerId: peerId,
+                    event: "soft auth reset received"
+                )
+            } else {
+                self?.postSmallLogIfNeeded()
+            }
         }
         
         let networkStateQueue = Queue()
@@ -1543,34 +1742,66 @@ public class Account {
         self.network.shouldExplicitelyKeepWorkerConnections.set(self.shouldExplicitelyKeepWorkerConnections.get())
         self.network.shouldKeepBackgroundDownloadConnections.set(self.shouldKeepBackgroundDownloadConnections.get())
         
-        self.managedServiceViewsDisposable.set(shouldBeMaster.start(next: { [weak self] value in
-            guard let strongSelf = self else {
-                return
-            }
+        if ghostBaseBotSafeMode {
+            ghostBaseBotSafeRecord(
+                peerId: peerId,
+                event: "managedServiceViews blocked"
+            )
+        } else {
+            self.managedServiceViewsDisposable.set(shouldBeMaster.start(next: { [weak self] value in
+                guard let strongSelf = self else {
+                    return
+                }
             
             if value {
                 Logger.shared.log("Account", "Became master")
                 let data = managedServiceViews(accountPeerId: peerId, network: network, postbox: postbox, stateManager: strongSelf.stateManager, pendingMessageManager: strongSelf.pendingMessageManager, pendingReferences: strongSelf.viewTracker.pendingMessageReferences)
                 
-                let resetPeerHoles = data.resetPeerHoles
-                strongSelf.resetPeerHoleManagement = { peerId in
-                    resetPeerHoles(peerId)
+                    let resetPeerHoles = data.resetPeerHoles
+                    strongSelf.resetPeerHoleManagement = { peerId in
+                        resetPeerHoles(peerId)
+                    }
+                    strongSelf.managedServiceViewsActionDisposable.set(data.disposable)
+                } else {
+                    Logger.shared.log("Account", "Resigned master")
+                    strongSelf.managedServiceViewsActionDisposable.set(nil)
                 }
-                strongSelf.managedServiceViewsActionDisposable.set(data.disposable)
-            } else {
-                Logger.shared.log("Account", "Resigned master")
-                strongSelf.managedServiceViewsActionDisposable.set(nil)
+            }))
+        }
+        if !supplementary && !testingEnvironment {
+            self.managedOperationsDisposable.add(managedJerkgramNativeMediaRetention(account: self).start())
+            // Pending native clear carries an explicit persisted user intent.
+            // Use a short-lived weak subscription to avoid pinning Account.
+            let resumeNativeClear = Signal<Never, NoError> { [weak self] subscriber in
+                guard let account = self else { subscriber.putCompletion(); return EmptyDisposable }
+                return jerkgramResumeNativeMessageHistoryClear(account: account).start(completed: subscriber.putCompletion)
+            }
+            self.managedOperationsDisposable.add(resumeNativeClear.start())
+            self.managedOperationsDisposable.add(managedJerkgramNativeHistoryRetention(account: self).start())
+        }
+        // Retire even if the account object outlives removal/logout in the
+        // records view. An initial missing auth record is not proof of logout.
+        let archiveRegistration = self.jerkgramArchiveRegistration
+        let observedArchiveRecord = Atomic<Bool>(value: false)
+        self.managedOperationsDisposable.add(accountManager.accountRecords().start(next: { view in
+            if let record = view.records.first(where: { $0.id == id }) {
+                let _ = observedArchiveRecord.swap(true)
+                if record.attributes.contains(where: { attribute in if case .loggedOut = attribute { return true }; return false }) {
+                    archiveRegistration.retire()
+                }
+            } else if observedArchiveRecord.with({ $0 }) {
+                archiveRegistration.retire()
             }
         }))
-        
         let pendingMessageManager = self.pendingMessageManager
         Logger.shared.log("Account", "Begin watching unsent message ids")
         self.managedOperationsDisposable.add(postbox.unsentMessageIdsView().start(next: { [weak pendingMessageManager] view in
             pendingMessageManager?.updatePendingMessageIds(view.ids)
         }))
         
-        self.managedOperationsDisposable.add(managedSecretChatOutgoingOperations(auxiliaryMethods: auxiliaryMethods, postbox: self.postbox, network: self.network, accountPeerId: peerId, mode: .all).start())
-        self.managedOperationsDisposable.add(managedCloudChatRemoveMessagesOperations(postbox: self.postbox, network: self.network, stateManager: self.stateManager, mainApp: !supplementary).start())
+        if !ghostBaseBotSafeMode {
+            self.managedOperationsDisposable.add(managedSecretChatOutgoingOperations(auxiliaryMethods: auxiliaryMethods, postbox: self.postbox, network: self.network, accountPeerId: peerId, mode: .all).start())
+            self.managedOperationsDisposable.add(managedCloudChatRemoveMessagesOperations(postbox: self.postbox, network: self.network, stateManager: self.stateManager, mainApp: !supplementary).start())
         self.managedOperationsDisposable.add(managedAutoremoveMessageOperations(network: self.network, postbox: self.postbox, isRemove: true).start())
         self.managedOperationsDisposable.add(managedAutoremoveMessageOperations(network: self.network, postbox: self.postbox, isRemove: false).start())
         self.managedOperationsDisposable.add(managedAutoexpireStoryOperations(network: self.network, postbox: self.postbox).start())
@@ -1652,6 +1883,12 @@ public class Account {
                 strongSelf._importantTasksRunning.set(value)
             }
         }))
+        } else {
+            ghostBaseBotSafeRecord(
+                peerId: peerId,
+                event: "user background operation set blocked"
+            )
+        }
         self.managedOperationsDisposable.add((accountManager.sharedData(keys: [SharedDataKeys.proxySettings])
         |> map { sharedData -> ProxyServerSettings? in
             if let settings = sharedData.entries[SharedDataKeys.proxySettings]?.get(ProxySettings.self) {
@@ -1704,13 +1941,34 @@ public class Account {
         })
         
         self.stateManager.updateConfigRequested = { [weak self] in
-            self?.restartConfigurationUpdates()
-            self?.taskManager?.reloadAppConfiguration()
+            if ghostBaseBotSafeMode {
+                ghostBaseBotSafeRecord(
+                    peerId: peerId,
+                    event: "config reload request blocked"
+                )
+            } else {
+                self?.restartConfigurationUpdates()
+                self?.taskManager?.reloadAppConfiguration()
+            }
         }
-        self.restartConfigurationUpdates()
+        if !ghostBaseBotSafeMode {
+            self.restartConfigurationUpdates()
+        }
         
         self.automaticCacheEvictionContext = AutomaticCacheEvictionContext(postbox: postbox, accountManager: accountManager)
-        
+
+
+        if !supplementary {
+            self.stateManager.jerkgramStartBotBridgeHistory(recordId: id.int64, admit: { [weak self] generation in
+                guard let self = self else { return false }
+                return self.botBridgeDiagnostics.admit(namespace: self.accountManager, record: id.int64, generation: generation, registration: self.network.botBridgeRegistration, directoryName: accountRecordIdPathName(id), cancelHistory: { [weak manager = self.stateManager] kind in
+                    manager?.jerkgramCancelBotBridgeHistory(reason: (kind == .softReset || kind == .authKeyUnknown) ? .softReset : (kind == .deinitialized ? .cancelled : .loggedOut))
+                })
+            }, event: { [weak owner = self.botBridgeDiagnostics] event in
+                owner?.history(event)
+            })
+        }
+
         /*#if DEBUG
         self.managedOperationsDisposable.add(debugFetchAllStickers(account: self).start(completed: {
             print("debugFetchAllStickers done")
@@ -1719,6 +1977,9 @@ public class Account {
     }
     
     deinit {
+        self.jerkgramArchiveRegistration.retire()
+        self.botBridgeDiagnostics.teardown(namespace: self.accountManager, record: self.id.int64, registration: self.network.botBridgeRegistration)
+        self.stateManager.jerkgramCancelBotBridgeHistory(reason: .cancelled)
         self.managedContactsDisposable.dispose()
         self.managedStickerPacksDisposable.dispose()
         self.managedServiceViewsDisposable.dispose()
@@ -1759,6 +2020,7 @@ public class Account {
     }
     
     public func resetStateManagement() {
+        self.botBridgeDiagnostics.lifecycle(.stateManagementReset, terminal: false)
         self.stateManager.reset()
         self.restartContactManagement()
         self.managedStickerPacksDisposable.set(manageStickerPacks(network: self.network, postbox: self.postbox).start())
@@ -1811,6 +2073,10 @@ public class Account {
     }
     
     public func updateLocalInputActivity(peerId: PeerActivitySpace, activity: PeerInputActivity, isPresent: Bool) {
+        if isPresent && JerkgramActivityGhostRuntime.shouldSuppress(accountPeerId: self.peerId, peerId: peerId.peerId, activity) {
+            return
+        }
+
         self.localInputActivityManager.transaction { manager in
             if isPresent {
                 manager.addActivity(chatPeerId: peerId, peerId: self.peerId, activity: activity)
@@ -1894,7 +2160,8 @@ public func standaloneStateManager(
         isReadOnly: false,
         useCopy: false,
         useCaches: false,
-        removeDatabaseOnError: false
+        removeDatabaseOnError: false,
+        preserveEncryptedDatabaseOnKeyFailure: true
     )
     
     Logger.shared.log("StandaloneStateManager", "Prepare request postbox")

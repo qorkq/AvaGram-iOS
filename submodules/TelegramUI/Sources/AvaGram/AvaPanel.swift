@@ -31,7 +31,7 @@ final class AvaPanel: UITableViewController {
     }
     private enum Item {
         case connect, server, myLink, alerts, pair, voice, video, unpair, archive, archiveAll, enabled, chat, inline
-        case rules, chatRules, exceptions, privacy, ghost, lock, lifetime, capacity, clear
+        case rules, chatRules, exceptions, privacy, ghost, lock, lifetime, capacity, usage, clear
     }
     private struct Section {
         let title: String
@@ -192,7 +192,7 @@ final class AvaPanel: UITableViewController {
             Section(title: "AvaCall · \(calls.localContact == nil ? "звонки" : calls.status)", footer: callFooter + availability, rows: callRows),
             Section(title: "На этом iPhone", footer: "Исключения действуют только для выбранного чата. Секретные чаты подключаются по одному.", rows: rows),
             Section(title: "Приватность", footer: "Настройки сохраняются отдельно для каждого аккаунта на этом устройстве.", rows: [.ghost, .privacy, .lock]),
-            Section(title: "Хранилище", footer: "Архив зашифрован и исключён из резервной копии. До 20 000 сообщений и 20 версий каждого. Сохранённые в ручном режиме фото не входят в лимиты. Ручная очистка удалит и их.", rows: [.lifetime, .capacity, .clear])
+            Section(title: "Хранилище", footer: "Архив зашифрован и исключён из резервной копии. До 20 000 сообщений и 20 версий каждого. Сохранённые вручную фото не входят в лимиты. Полная очистка удалит и их.", rows: [.lifetime, .capacity, .usage, .clear])
         ]
         tableView.reloadData()
     }
@@ -258,6 +258,7 @@ final class AvaPanel: UITableViewController {
         case .ghost: set("Режим призрака", "eye.slash.fill", options.privacy.ghost == true ? "Включён" : "Выключен")
         case .lifetime: set("Срок хранения", "calendar", options.days == 0 ? "Без ограничения по времени" : "\(options.days) дн.")
         case .capacity: set("Лимит вложений", "internaldrive.fill", Self.bytes(options.megabytes))
+        case .usage: set(chat == nil ? "Место в архиве" : "Файлы чата", "chart.pie.fill", "Размер и выборочная очистка")
         case .clear: set(chat == nil ? "Очистить весь архив" : "Очистить архив этого чата", "trash", destructive: true)
         }
         cell.contentConfiguration = content
@@ -429,6 +430,8 @@ final class AvaPanel: UITableViewController {
             })
             navigationController?.pushViewController(controller, animated: true)
         case .capacity, .lifetime: choose(item, source: tableView.cellForRow(at: indexPath))
+        case .usage:
+            navigationController?.pushViewController(AvaStorageController(archive: archive, peer: chat?.peer), animated: true)
         case .clear:
             avaConfirm(chat == nil ? "Очистить весь архив?" : "Удалить архив чата?", detail: "Локальные копии сообщений и файлов будут удалены без возможности отмены. Переписка в Telegram останется на месте.", button: "Очистить", destructive: true) { [weak self] in
                 guard let self else { return }

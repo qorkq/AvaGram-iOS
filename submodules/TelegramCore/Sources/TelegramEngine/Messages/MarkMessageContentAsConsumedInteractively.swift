@@ -3,14 +3,14 @@ import Postbox
 internal import TelegramApi
 import SwiftSignalKit
 
-func _internal_markMessageContentAsConsumedInteractively(postbox: Postbox, messageId: MessageId) -> Signal<Void, NoError> {
-    return _internal_consumeCurrentContent(postbox: postbox, messageId: messageId, matches: { _ in true })
+func _internal_markMessageContentAsConsumedInteractively(accountPeerId: PeerId, postbox: Postbox, messageId: MessageId) -> Signal<Void, NoError> {
+    return _internal_consumeCurrentContent(postbox: postbox, messageId: messageId, matches: { _ in true }, accountPeerId: accountPeerId)
     |> map { _ in () }
 }
 
 /// Validate delayed actions in the same transaction as the native receipt.
 /// Completion of an empty transaction does not mean a receipt was enqueued.
-func _internal_consumeCurrentContent(postbox: Postbox, messageId: MessageId, matches: @escaping (Message) -> Bool) -> Signal<Bool, NoError> {
+func _internal_consumeCurrentContent(postbox: Postbox, messageId: MessageId, matches: @escaping (Message) -> Bool, accountPeerId: PeerId? = nil) -> Signal<Bool, NoError> {
     return postbox.transaction { transaction -> Bool in
         var queued = false
         if let message = transaction.getMessage(messageId), message.flags.contains(.Incoming), matches(message) {
@@ -47,8 +47,12 @@ func _internal_consumeCurrentContent(postbox: Postbox, messageId: MessageId, mat
                                 }
                             }
                         } else {
-                            addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id])
-                            queued = true
+                            let ghostBaseReadGhostExtras = accountPeerId.map { JerkgramGhostModePolicy.shared.shouldSuppress(accountPeerId: $0.toInt64(), peerId: message.id.peerId.toInt64(), flag: .readMessages) } ?? false
+                            let ghostBaseShouldSuppressConsumedSync = ghostBaseReadGhostExtras && message.id.peerId.namespace != Namespaces.Peer.SecretChat
+                            if !ghostBaseShouldSuppressConsumedSync {
+                                addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id])
+                                queued = true
+                            }
                         }
                     }
                 } else if let attribute = updatedAttributes[i] as? ConsumablePersonalMentionMessageAttribute, !attribute.consumed {
@@ -217,25 +221,57 @@ func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: M
         let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
         let countdownBeginTime = consumeDate ?? timestamp
         
+        // A remote read receipt is the real consumed=true owner for outgoing
+        // one-time media. Preserve the media and keep the view-once timeout
+        // unscheduled when OneTimeSave is enabled; Secret Chats stay stock.
+        let jerkgramKeepOneTimeRemoteMedia = (
+            ((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.Enabled") as? Bool) ?? false)
+            && ((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.OneTimeSave") as? Bool) ?? false)
+            && message.id.peerId.namespace != Namespaces.Peer.SecretChat
+            && message.minAutoremoveOrClearTimeout == viewOnceTimeout
+            && message.attributes.contains(where: { $0 is ConsumableContentMessageAttribute })
+        )
+
         for i in 0 ..< updatedAttributes.count {
+
             if let attribute = updatedAttributes[i] as? AutoremoveTimeoutMessageAttribute {
                 if (attribute.countdownBeginTime == nil || attribute.countdownBeginTime == 0) && message.containsSecretMedia {
-                    updatedAttributes[i] = AutoremoveTimeoutMessageAttribute(timeout: attribute.timeout, countdownBeginTime: countdownBeginTime)
+                    if jerkgramKeepOneTimeRemoteMedia {
+                        updatedAttributes[i] = AutoremoveTimeoutMessageAttribute(timeout: attribute.timeout, countdownBeginTime: nil)
+                    } else {
+                        updatedAttributes[i] = AutoremoveTimeoutMessageAttribute(timeout: attribute.timeout, countdownBeginTime: countdownBeginTime)
+                    }
                     updateMessage = true
                                  
                     if message.id.peerId.namespace == Namespaces.Peer.SecretChat {
                     } else {
-                        if attribute.timeout == viewOnceTimeout || timestamp >= autoremoveExpiryTimestamp(countdownBeginTime: countdownBeginTime, timeout: attribute.timeout) {
+                        if !jerkgramKeepOneTimeRemoteMedia && (attribute.timeout == viewOnceTimeout || timestamp >= autoremoveExpiryTimestamp(countdownBeginTime: countdownBeginTime, timeout: attribute.timeout)) {
                             for i in 0 ..< updatedMedia.count {
                                 if let _ = updatedMedia[i] as? TelegramMediaImage {
-                                    updatedMedia[i] = TelegramMediaExpiredContent(data: .image)
-                                } else if let file = updatedMedia[i] as? TelegramMediaFile {
-                                    if file.isInstantVideo {
-                                        updatedMedia[i] = TelegramMediaExpiredContent(data: .videoMessage)
-                                    } else if file.isVoice {
-                                        updatedMedia[i] = TelegramMediaExpiredContent(data: .voiceMessage)
+                                    let ghostBaseOT1KeepOutgoingTimerLocal = (((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.Enabled") as? Bool) ?? false) && ((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.OneTimeSave") as? Bool) ?? false) && message.id.peerId.namespace != Namespaces.Peer.SecretChat)
+                                    if ghostBaseOT1KeepOutgoingTimerLocal {
                                     } else {
-                                        updatedMedia[i] = TelegramMediaExpiredContent(data: .file)
+                                        updatedMedia[i] = TelegramMediaExpiredContent(data: .image)
+                                    }
+                                } else if let file = updatedMedia[i] as? TelegramMediaFile {
+                                    let ghostBaseKeepVoiceCircleLocal = (((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.Enabled") as? Bool) ?? false) && ((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.OneTimeSave") as? Bool) ?? false) && message.id.peerId.namespace != Namespaces.Peer.SecretChat && (file.isInstantVideo || file.isVoice))
+                                    let ghostBaseOT1KeepOutgoingTimerLocal = (((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.Enabled") as? Bool) ?? false) && ((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.OneTimeSave") as? Bool) ?? false) && message.id.peerId.namespace != Namespaces.Peer.SecretChat)
+
+                                    if file.isInstantVideo {
+                                        if !(ghostBaseKeepVoiceCircleLocal || ghostBaseOT1KeepOutgoingTimerLocal) {
+                                            updatedMedia[i] = TelegramMediaExpiredContent(data: .videoMessage)
+                                        } else {
+                                        }
+                                    } else if file.isVoice {
+                                        if !(ghostBaseKeepVoiceCircleLocal || ghostBaseOT1KeepOutgoingTimerLocal) {
+                                            updatedMedia[i] = TelegramMediaExpiredContent(data: .voiceMessage)
+                                        } else {
+                                        }
+                                    } else {
+                                        if !ghostBaseOT1KeepOutgoingTimerLocal {
+                                            updatedMedia[i] = TelegramMediaExpiredContent(data: .file)
+                                        } else {
+                                        }
                                     }
                                 }
                             }
@@ -244,20 +280,29 @@ func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: M
                 }
             } else if let attribute = updatedAttributes[i] as? AutoclearTimeoutMessageAttribute {
                 if (attribute.countdownBeginTime == nil || attribute.countdownBeginTime == 0) && message.containsSecretMedia {
-                    updatedAttributes[i] = AutoclearTimeoutMessageAttribute(timeout: attribute.timeout, countdownBeginTime: countdownBeginTime)
+                    if jerkgramKeepOneTimeRemoteMedia {
+                        updatedAttributes[i] = AutoclearTimeoutMessageAttribute(timeout: attribute.timeout, countdownBeginTime: nil)
+                    } else {
+                        updatedAttributes[i] = AutoclearTimeoutMessageAttribute(timeout: attribute.timeout, countdownBeginTime: countdownBeginTime)
+                    }
                     updateMessage = true
-                    
+
                     if message.id.peerId.namespace == Namespaces.Peer.SecretChat {
                     } else {
                         for i in 0 ..< updatedMedia.count {
-                            if attribute.timeout == viewOnceTimeout || timestamp >= autoremoveExpiryTimestamp(countdownBeginTime: countdownBeginTime, timeout: attribute.timeout) {
+                            if !jerkgramKeepOneTimeRemoteMedia && (attribute.timeout == viewOnceTimeout || timestamp >= autoremoveExpiryTimestamp(countdownBeginTime: countdownBeginTime, timeout: attribute.timeout)) {
                                 if let _ = updatedMedia[i] as? TelegramMediaImage {
                                     updatedMedia[i] = TelegramMediaExpiredContent(data: .image)
                                 } else if let file = updatedMedia[i] as? TelegramMediaFile {
+                                    let ghostBaseKeepVoiceCircleLocal = (((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.Enabled") as? Bool) ?? false) && ((JerkgramHotSettings.object(forKey: "jerkgram.ProtectedContent.OneTimeSave") as? Bool) ?? false) && message.id.peerId.namespace != Namespaces.Peer.SecretChat && (file.isInstantVideo || file.isVoice))
                                     if file.isInstantVideo {
-                                        updatedMedia[i] = TelegramMediaExpiredContent(data: .videoMessage)
+                                        if !ghostBaseKeepVoiceCircleLocal {
+                                            updatedMedia[i] = TelegramMediaExpiredContent(data: .videoMessage)
+                                        }
                                     } else if file.isVoice {
-                                        updatedMedia[i] = TelegramMediaExpiredContent(data: .voiceMessage)
+                                        if !ghostBaseKeepVoiceCircleLocal {
+                                            updatedMedia[i] = TelegramMediaExpiredContent(data: .voiceMessage)
+                                        }
                                     } else {
                                         updatedMedia[i] = TelegramMediaExpiredContent(data: .file)
                                     }

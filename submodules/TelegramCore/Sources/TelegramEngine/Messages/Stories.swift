@@ -2111,6 +2111,11 @@ func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPi
     // Never queue a private view for later delivery. This guard covers both
     // pinned view counters and normal stories' max-id synchronisation.
     guard !account.avaPreferences.current.privacy.hidesStories else { return .complete() }
+    let ghostBaseReadGhostExtras = JerkgramGhostModePolicy.shared.shouldSuppress(accountPeerId: account.peerId.toInt64(), peerId: peerId.toInt64(), flag: .readMessages)
+    if ghostBaseReadGhostExtras {
+        return .complete()
+    }
+
     if asPinned {
         return account.postbox.transaction { transaction -> Api.InputPeer? in
             return transaction.getPeer(peerId).flatMap(apiInputPeer)

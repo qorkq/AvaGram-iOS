@@ -83,7 +83,12 @@ swift_library(
     }),
     deps = [
         "//AvaGram/RTC:LiveKitWebRTC",
+        "//submodules/TelegramUI/Components/ListItemComponentAdaptor",
+        "//submodules/Components/SheetComponent",
+        "//submodules/Components/ViewControllerComponent",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageItemView",
         "//submodules/CrashReporting:CrashReporting",
+        "//submodules/JerkgramCore:JerkgramCore",
         "//third-party/recaptcha:RecaptchaEnterprise",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/SSignalKit/SSignalKit:SSignalKit",

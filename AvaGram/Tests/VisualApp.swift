@@ -2,6 +2,17 @@ import Foundation
 import UIKit
 
 private final class FixtureArchive: AvaArchiveAccess {
+    private let owner = UUID()
+    func mediaInventory(peer: Int64?, completion: @escaping (Result<AvaStorageSnapshot, Error>) -> Void) {
+        list(peer: peer) { result in
+            completion(result.map { AvaStorageSnapshot(owner: self.owner, peer: peer, rows: $0) })
+        }
+    }
+
+    func removeMedia(_ snapshot: AvaStorageSnapshot, kinds: Set<AvaMediaKind>,
+                     completion: @escaping (Result<AvaStorageAmount, Error>) -> Void) {
+        completion(.failure(CocoaError(.userCancelled)))
+    }
     var options: AvaArchiveOptions = {
         var value = AvaArchiveOptions()
         value.lock = false
@@ -20,7 +31,11 @@ private final class FixtureArchive: AvaArchiveAccess {
             let key = AvaMessageKey(peer: peer ?? Int64(index), namespace: 0, number: Int32(index))
             let timestamp = now - Int32(index * 4800)
             var edits = [AvaRevision(text: text, editedAt: timestamp, attachments: index == 0 || index == 2 ? [photo] : [])]
-            if index == 0 { edits.append(AvaRevision(text: "Встречаемся в воскресенье у причала. Термос я возьму.", editedAt: timestamp + 60, attachments: [photo])) }
+            if index == 0 {
+                edits.append(AvaRevision(text: "Встречаемся в субботу у причала. Термос я возьму.", editedAt: timestamp + 30, attachments: [photo]))
+                edits.append(AvaRevision(text: "Встречаемся в воскресенье у причала. Термос я возьму.", editedAt: timestamp + 60, attachments: [photo]))
+            }
+            if index == 1 { edits[0].attachments = [AvaAttachment(resource: "doc", name: "План.pdf", kind: "Файл", bytes: 89023)] }
             let date = Date(timeIntervalSince1970: Double(timestamp + 120))
             return AvaRecord(key: key, chat: names[index], sender: names[index], sentAt: timestamp,
                              group: nil, viewOnce: index == 2, versions: edits, removedAt: index == 3 ? nil : date, capturedAt: date,
@@ -289,6 +304,57 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         step(53.5) {
             if AvaWire.host != AvaWire.defaultHost { note("late server change", failure: true) }
             note("switch verified, previous domain restored, abandoned probe cancelled")
+            enter(panel, 1, 0, "archive search")
+        }
+        step(54.7) {
+            guard let list = navigation.topViewController as? AvaRecordList,
+                  let search = list.navigationItem.searchController else { note("missing archive search", failure: true); return }
+            search.searchBar.text = "захвати"
+            list.updateSearchResults(for: search)
+        }
+        step(55.8) {
+            guard let list = navigation.topViewController as? AvaRecordList,
+                  list.tableView.numberOfRows(inSection: 0) == 1,
+                  let row = list.tableView.cellForRow(at: IndexPath(row: 0, section: 0))?.contentConfiguration as? UIListContentConfiguration,
+                  row.secondaryText?.contains("Версия 1 из 3") == true, row.secondaryText?.contains("Захвати") == true else {
+                note("wrong matched revision", failure: true); return
+            }
+            enter(list, 0, 0, "open previous text")
+        }
+        step(57.0) {
+            guard let detail = navigation.topViewController as? AvaRecordDetail else { note("revision missing", failure: true); return }
+            detail.tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: true)
+        }
+        step(58.1) { enter(navigation.topViewController as? AvaRecordDetail, 0, 2, "compare edits") }
+        step(59.3) {
+            guard let compare = navigation.topViewController as? AvaEditComparison,
+                  let toggle = compare.tableView.tableHeaderView?.subviews.compactMap({ $0 as? UISegmentedControl }).first else {
+                note("comparison missing", failure: true); return
+            }
+            toggle.selectedSegmentIndex = 1
+            toggle.sendActions(for: .valueChanged)
+        }
+        step(60.4) { window.overrideUserInterfaceStyle = .dark }
+        step(61.5) { navigation.popToRootViewController(animated: true) }
+        step(62.6) { panel.tableView.scrollToRow(at: IndexPath(row: 3, section: 3), at: .bottom, animated: true) }
+        step(63.9) { enter(panel, 3, 2, "storage breakdown") }
+        step(65.0) {
+            guard let usage = navigation.topViewController as? AvaStorageController,
+                  usage.tableView.numberOfSections == 3, usage.tableView.numberOfRows(inSection: 1) == 2 else {
+                note("storage categories", failure: true); return
+            }
+            enter(usage, 1, 0, "select photographs")
+        }
+        step(66.0) { window.overrideUserInterfaceStyle = .light }
+        step(67.1) { enter(navigation.topViewController as? AvaStorageController, 2, 0, "review deletion") }
+        step(68.3) {
+            guard let alert = navigation.presentedViewController as? UIAlertController,
+                  alert.actions.contains(where: { $0.style == .cancel }),
+                  alert.message?.contains("Файлов · 1 ") == true else { note("incorrect removal preview", failure: true); return }
+            alert.dismiss(animated: true)
+        }
+        step(69.25) { navigation.popToRootViewController(animated: true) }
+        step(70.55) {
             func finish(attempt: Int) {
                 if navigation.presentedViewController != nil && attempt < 16 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finish(attempt: attempt + 1) }

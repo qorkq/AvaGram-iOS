@@ -20,11 +20,11 @@ done
 # Only committed paths are eligible. Local invites and signing material never enter it.
 if git cat-file -e HEAD:versions.json 2>/dev/null; then
   git merge-base --is-ancestor "$pin" HEAD || { echo "This checkout is not based on the pinned Telegram release." >&2; exit 1; }
-  git diff --cached --quiet -- AvaGram Telegram submodules || { echo "Commit staged changes before preparing a local build." >&2; exit 1; }
-  git diff --name-only -z --no-renames --diff-filter=AM "$pin" HEAD -- AvaGram Telegram submodules |
+  git diff --cached --quiet -- AvaGram Telegram submodules third-party/ZipArchive || { echo "Commit staged changes before preparing a local build." >&2; exit 1; }
+  git diff --name-only -z --no-renames --diff-filter=AM "$pin" HEAD -- AvaGram Telegram submodules third-party/ZipArchive |
     git checkout-index --force --prefix="$dest/" --stdin -z
   test -f "$dest/AvaGram/Tools/build-ios.sh"
 else
-  git archive --format=tar HEAD -- AvaGram Telegram submodules | tar -xf - -C "$dest"
+  git archive --format=tar HEAD -- AvaGram Telegram submodules third-party/ZipArchive | tar -xf - -C "$dest"
 fi
 git -C "$dest" add --intent-to-add -- submodules/TelegramCore/Sources/AvaGram submodules/TelegramUI/Sources/AvaGram

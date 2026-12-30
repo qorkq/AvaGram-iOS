@@ -171,6 +171,7 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
     private var currentMessageText: NSAttributedString?
     
     private var currentMessage: EngineRawMessage?
+    private var currentMessageCopyProtected = false
     private var currentWebPageAndMedia: (TelegramMediaWebpage, EngineRawMedia)?
     private var mediaSubject: GalleryMediaSubject?
     private let messageContextDisposable = MetaDisposable()
@@ -587,7 +588,8 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
                                 let undoController = UndoOverlayController(presentationData: presentationData, content: .copy(text: presentationData.strings.Conversation_TextCopied), elevatedLayout: true, animateInAsReplacement: false, appearance: UndoOverlayController.Appearance(isBlurred: true), action: { _ in true })
                                 self.controllerInteraction?.presentController(undoController, nil)
                             },
-                            translateChat: nil
+                            translateChat: nil,
+                            localOnly: self.currentMessage?.id.peerId.namespace == Namespaces.Peer.SecretChat
                         )
 
                         //self.actionSheet = translateController
@@ -899,6 +901,7 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
     
     func setMessage(_ message: EngineRawMessage, mediaSubject: GalleryMediaSubject? = nil, displayInfo: Bool = true, translateToLanguage: String? = nil, peerIsCopyProtected: Bool = false, displayPictureInPictureButton: Bool = false, settingsButtonState: SettingsButtonState? = nil, displayTextRecognitionButton: Bool = false, displayStickersButton: Bool = false, animated: Bool = false) {
         self.currentMessage = message
+        self.currentMessageCopyProtected = message.isCopyProtected() || peerIsCopyProtected
         self.mediaSubject = mediaSubject
         
         var displayInfo = displayInfo
@@ -987,8 +990,17 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
             canEdit = false
         }
         
-        if message.isCopyProtected() || peerIsCopyProtected || message.paidContent != nil {
+        let ghostBaseProtectedGalleryShare = JerkgramProtectedContentPolicy.allows(.galleryShare, for: message)
+        self.textSelectionNode?.enableCopy = !self.currentMessageCopyProtected || JerkgramProtectedContentPolicy.allows(.galleryCopy, for: message)
+        self.textSelectionNode?.enableShare = !self.currentMessageCopyProtected || ghostBaseProtectedGalleryShare
+
+        if message.paidContent != nil {
             canShare = false
+            canEdit = false
+        } else if message.isCopyProtected() || peerIsCopyProtected {
+            if !ghostBaseProtectedGalleryShare {
+                canShare = false
+            }
             canEdit = false
         }
         
@@ -1045,7 +1057,7 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
             }
             if let translateToLanguage, mediaSubject == nil && !text.isEmpty {
                 for attribute in message.attributes {
-                    if let attribute = attribute as? TranslationMessageAttribute, !attribute.text.isEmpty, attribute.toLang == translateToLanguage {
+                    if let attribute = attribute as? TranslationMessageAttribute, !attribute.text.isEmpty, attribute.toLang == translateToLanguage, attribute.isValidForMessage(message, accountPeerId: self.context.account.peerId.toInt64()) {
                         text = attribute.text
                         entities = attribute.entities
                         break
@@ -1908,7 +1920,9 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
                             }
                         }
                         
-                        if let m = media {
+                        let forwardProtectedMessage = strongSelf.currentMessageCopyProtected
+                            && JerkgramProtectedContentPolicy.allows(.chatForward, for: currentMessage)
+                        if !forwardProtectedMessage, let m = media {
                             if let image = media as? TelegramMediaImage {
                                 subject = .image(image.representations.map({ ImageRepresentationWithReference(representation: $0, reference: .media(media: .message(message: MessageReference(messages[0]._asMessage()), media: m), resource: $0.resource)) }))
                             } else if let webpage = m as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content {
@@ -1991,7 +2005,11 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
                             }
                         }
                         
-                        var hasExternalShare = true
+                        if strongSelf.currentMessageCopyProtected && !JerkgramProtectedContentPolicy.allows(.gallerySave, for: currentMessage) {
+                            preferredAction = .default
+                            actionCompletionText = nil
+                        }
+                        var hasExternalShare = !strongSelf.currentMessageCopyProtected || JerkgramProtectedContentPolicy.allows(.galleryShare, for: currentMessage)
                         for media in currentMessage.media {
                             if let _ = media as? TelegramMediaPaidContent {
                                 hasExternalShare = false
@@ -2092,7 +2110,10 @@ final class ChatItemGalleryFooterContentNode: GalleryFooterContentNode, ASScroll
                         
                         let shareAction: ([EngineRawMessage]) -> Void = { messages in
                             if let strongSelf = self {
-                                let shareController = strongSelf.context.sharedContext.makeShareScreen(context: strongSelf.context, params: ShareControllerParams(subject: .messages(messages), preferredAction: preferredAction, forceTheme: forceTheme, actionCompleted: { [weak self] in
+                                let protected = strongSelf.currentMessageCopyProtected || messages.contains(where: { $0.isCopyProtected() })
+                                let canShare = !protected || messages.allSatisfy { JerkgramProtectedContentPolicy.allows(.galleryShare, for: $0) }
+                                let canSave = !protected || messages.allSatisfy { JerkgramProtectedContentPolicy.allows(.gallerySave, for: $0) }
+                                let shareController = strongSelf.context.sharedContext.makeShareScreen(context: strongSelf.context, params: ShareControllerParams(subject: .messages(messages), preferredAction: canSave ? preferredAction : .default, externalShare: canShare, forceTheme: forceTheme, actionCompleted: { [weak self] in
                                     if let strongSelf = self {
                                         let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
                                         strongSelf.controllerInteraction?.presentController(UndoOverlayController(presentationData: presentationData, content: .mediaSaved(text: presentationData.strings.Gallery_ImageSaved), elevatedLayout: true, animateInAsReplacement: false, action: { _ in return true }), nil)

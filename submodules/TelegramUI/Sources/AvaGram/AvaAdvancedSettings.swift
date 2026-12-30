@@ -26,7 +26,7 @@ private extension AvaChatKind {
     }
 }
 
-private extension AvaMediaKind {
+extension AvaMediaKind {
     var presentation: (String, String) {
         switch self {
         case .photo: return ("Фотографии", "photo")

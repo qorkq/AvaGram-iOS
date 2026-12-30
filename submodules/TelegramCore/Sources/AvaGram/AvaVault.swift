@@ -107,6 +107,14 @@ public struct AvaRecord: Codable, Equatable, Sendable {
     // Explicitly kept one-time photos have a separate lifetime from the rolling
     // history cache. Reporting a view must not remove or unpin the local file.
     public var photoState: AvaPhotoState?
+    // Absent in older archives. A passive MediaBox cache hit or delayed
+    // download must not restore a file that was explicitly removed.
+    var clearedResources: Set<String>?
+
+    public func wasCleared(_ resource: String) -> Bool {
+        clearedResources?.contains(resource) == true
+    }
+
     public var keptPhoto: Bool {
         viewOnce && photoState != nil && latest.attachments.contains(where: { $0.kind == "Фото" && $0.isStored })
     }
@@ -237,6 +245,9 @@ public protocol AvaArchiveAccess: AnyObject {
     var options: AvaArchiveOptions { get }
     func setOptions(_ options: AvaArchiveOptions)
     func list(peer: Int64?, completion: @escaping (Result<[AvaRecord], Error>) -> Void)
+    func mediaInventory(peer: Int64?, completion: @escaping (Result<AvaStorageSnapshot, Error>) -> Void)
+    func removeMedia(_ snapshot: AvaStorageSnapshot, kinds: Set<AvaMediaKind>,
+                     completion: @escaping (Result<AvaStorageAmount, Error>) -> Void)
     func lookup(_ key: AvaMessageKey, completion: @escaping (AvaRecord?) -> Void)
     func clear(peer: Int64?, completion: @escaping (Result<Void, Error>) -> Void)
     func erase(_ key: AvaMessageKey, completion: @escaping (Result<Void, Error>) -> Void)
@@ -258,6 +269,7 @@ public extension Notification.Name {
 final class AvaVault {
     enum Failure: Error { case invalid, truncated, tooLarge, missing }
     private let root: URL
+    private let inventoryOwner = UUID()
     private let key: SymmetricKey
     private let fm = FileManager.default
     private var rows: [AvaMessageKey: AvaRecord] = [:]
@@ -428,6 +440,10 @@ final class AvaVault {
         for index in incoming.attachments.indices {
             let key = incoming.attachments[index].resource
             incoming.attachments[index].bytes = saved[key]
+            if row.wasCleared(key) {
+                incoming.attachments[index].tinyPreview = nil
+                incoming.attachments[index].waveform = nil
+            }
             if let original = current.attachments.first(where: { $0.resource == key }) {
                 incoming.attachments[index].localId = original.localId ?? incoming.attachments[index].localId
             }
@@ -465,6 +481,10 @@ final class AvaVault {
         }
         // Preserve the original and the latest 19 revisions, including their attachments.
         if row.versions.count > 20 { row.versions.removeSubrange(1 ..< row.versions.count - 19) }
+        if let cleared = row.clearedResources {
+            let kept = cleared.intersection(row.versions.flatMap { $0.attachments.map(\.resource) })
+            row.clearedResources = kept.isEmpty ? nil : kept
+        }
         row.capturedAt = value.capturedAt
         try persist(row)
         return true
@@ -520,7 +540,8 @@ final class AvaVault {
 
     /// Encrypt bounded chunks directly from MediaBox. A partial input is never marked as a saved attachment.
     func importMedia(_ id: AvaMessageKey, resource: String, length: Int64, read: (Int64, Int) throws -> Data?) throws {
-        guard var row = rows[id], row.versions.contains(where: { $0.allResources.contains(where: { $0.resource == resource }) }) else { throw Failure.missing }
+        guard var row = rows[id], !row.wasCleared(resource),
+              row.versions.contains(where: { $0.allResources.contains(where: { $0.resource == resource }) }) else { throw Failure.missing }
         if row.resources[resource] != nil { return }
         guard length > 0 && length <= Self.maxFileSize else { throw Failure.tooLarge }
         let url = blobURL(id, resource: resource)
@@ -590,6 +611,47 @@ final class AvaVault {
             if $0.statusDate == $1.statusDate { return $0.sentAt > $1.sentAt }
             return $0.statusDate > $1.statusDate
         }
+    }
+
+    func mediaInventory(peer: Int64?) -> AvaStorageSnapshot {
+        AvaStorageSnapshot(owner: inventoryOwner, peer: peer, rows: rows.values)
+    }
+
+    /// Commit each updated encrypted record before removing its orphan files.
+    /// An interrupted cleanup can leave an orphan for the next sweep, never a
+    /// row that claims to own a file we have already wiped.
+    @discardableResult
+    func removeMedia(_ snapshot: AvaStorageSnapshot, kinds: Set<AvaMediaKind>,
+                     didCommit: (AvaMessageKey, Set<String>) -> Void = { _, _ in }) throws -> AvaStorageAmount {
+        guard snapshot.owner == inventoryOwner else { throw Failure.invalid }
+        var removed = AvaStorageAmount()
+        guard !kinds.isEmpty else { return removed }
+        var incomplete = false
+        for (key, files) in snapshot.candidates {
+            guard snapshot.peer == nil || snapshot.peer == key.peer, var row = rows[key], !row.viewOnce else { continue }
+            let current = AvaStorageSnapshot(owner: inventoryOwner, peer: key.peer, rows: [row])
+            let matches = files.filter { resource, file in
+                kinds.contains(file.kind) && current.candidates[key]?[resource] == file
+            }
+            guard !matches.isEmpty else { continue }
+            let resources = Set(matches.keys)
+            row.clearedResources = (row.clearedResources ?? []).union(resources)
+            for i in row.versions.indices {
+                for j in row.versions[i].attachments.indices where resources.contains(row.versions[i].attachments[j].resource) {
+                    row.versions[i].attachments[j].bytes = nil
+                    row.versions[i].attachments[j].tinyPreview = nil
+                    row.versions[i].attachments[j].waveform = nil
+                }
+            }
+            try persist(row)
+            didCommit(key, resources)
+            for (resource, file) in matches {
+                if fm.fileExists(atPath: blobURL(key, resource: resource).path) { incomplete = true }
+                else { removed.add(file.size) }
+            }
+        }
+        if incomplete { throw Failure.invalid }
+        return removed
     }
 
     func erase(_ id: AvaMessageKey) throws {

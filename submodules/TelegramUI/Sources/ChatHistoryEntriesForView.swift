@@ -172,6 +172,14 @@ func chatHistoryEntriesForView(
         }
     }
     
+    // One preference snapshot per mapping, rather than one locked lookup per entry.
+    let ghostBaseShowDeleted = ((JerkgramHotSettings.object(forKey: "jerkgram.Messages.ShowDeleted") as? Bool) ?? true)
+
+    let blockedMessageFilter = JerkgramBlockedReactionPolicy.messageFilterSnapshot(
+        accountPeerId: context.account.peerId,
+        chatPeer: chatPeer
+    )
+
     var count = 0
     loop: for entry in view.entries {
         var message = entry.message.withAppliedEphemeralReplacementMessage()
@@ -184,6 +192,12 @@ func chatHistoryEntriesForView(
         
         if pendingRemovedMessages.contains(message.id) {
             continue
+        }
+
+        // Presentation-only filtering: Postbox contents stay untouched, so
+        // switching the option off restores the messages immediately.
+        if blockedMessageFilter?.isHidden(authorId: message.author?.id) ?? false {
+            continue loop
         }
         
         if case let .replyThread(replyThreadMessage) = location, replyThreadMessage.isForumPost {
@@ -231,6 +245,14 @@ func chatHistoryEntriesForView(
         
         if skipViewOnceMedia, message.hasMediaViewTimer, message.minAutoremoveOrClearTimeout != viewOnceTimeout {
             continue loop
+        }
+
+        if !ghostBaseShowDeleted {
+            let ghostBaseIsDeleted = ((message.attributes.first(where: { $0 is GhostBaseMessageAttribute }) as? GhostBaseMessageAttribute)?.isDeleted) ?? false
+
+            if ghostBaseIsDeleted {
+                continue loop
+            }
         }
         
         var contentTypeHint: ChatMessageEntryContentType = .generic

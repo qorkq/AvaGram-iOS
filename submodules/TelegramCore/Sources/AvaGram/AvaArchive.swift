@@ -439,7 +439,7 @@ public final class AvaArchive: AvaArchiveAccess {
                     }
                     guard let saved = vault.record(key), saved.removedAt == nil, !saved.keptPhoto else { continue }
                     let stored = saved.resources
-                    for var job in jobs where stored[job.item.resource] == nil {
+                    for var job in jobs where stored[job.item.resource] == nil && !saved.wasCleared(job.item.resource) {
                         job.opened = opened
                         job.page = page
                         let reader = readers[job.item.resource] ?? self.box.completedResourceStoragePath(job.reference.resource).flatMap { MediaBoxContent.reader(path: $0) }
@@ -1075,6 +1075,34 @@ public final class AvaArchive: AvaArchiveAccess {
                 try self.trim(vault)
                 return vault.list(peer: peer)
             }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    public func mediaInventory(peer: Int64?, completion: @escaping (Result<AvaStorageSnapshot, Error>) -> Void) {
+        queue.async {
+            let result = Result { try self.vault().mediaInventory(peer: peer) }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    public func removeMedia(_ snapshot: AvaStorageSnapshot, kinds: Set<AvaMediaKind>,
+                            completion: @escaping (Result<AvaStorageAmount, Error>) -> Void) {
+        queue.async {
+            let result = Result {
+                try self.vault().removeMedia(snapshot, kinds: kinds) { key, resources in
+                    self.downloads.cancelPending { $0.id == key && resources.contains($0.item.resource) }
+                    for resource in resources {
+                        let tag = key.raw + "/" + resource
+                        self.stopWatching(tag)
+                        self.active.removeValue(forKey: tag)?.dispose()
+                        self.downloads.finish(tag)
+                    }
+                    self.removePreviews(key)
+                }
+            }
+            self.pump()
+            self.notify()
             DispatchQueue.main.async { completion(result) }
         }
     }
