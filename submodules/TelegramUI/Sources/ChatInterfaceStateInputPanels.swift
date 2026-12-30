@@ -1,5 +1,4 @@
 import Foundation
-import Postbox
 import UIKit
 import AsyncDisplayKit
 import TelegramCore
@@ -36,7 +35,7 @@ private func configureJerkgramLocalTagsPanel(_ panel: ChatMessageSelectionInputP
     let strings = JerkgramSavedTagsStrings(state.strings)
     panel.localTagsTitle = strings.title
     panel.localTagsCaption = strings.text("Local", "Лок.")
-    if JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: context.account.peerId.toInt64()), state.chatLocation.peerId == context.account.peerId, state.subject != .scheduledMessages {
+    if EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: context.account.peerId.toInt64()), state.chatLocation.peerId == context.account.peerId, state.subject != .scheduledMessages {
         panel.localTagsAction = { ids in
             jerkgramPresentSavedTagsController(context: context, selectedMessageIds: ids)
         }

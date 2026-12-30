@@ -1,7 +1,6 @@
 import Foundation
 import UIKit
 import Display
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import TelegramPresentationData
@@ -23,7 +22,7 @@ struct JerkgramSavedTagsStrings {
         return self.text("Stored only for this account on this device. No cloud sync. Local tags are NOT included in current Jerkgram backups. Removing the account or reinstalling the app can lose them.", "Хранятся только для этого аккаунта на этом устройстве. Нет синхронизации с облаком. Локальные теги НЕ входят в текущие резервные копии Jerkgram. При удалении аккаунта или переустановке приложения они могут быть потеряны.")
     }
     var query: String { return self.text("Text search within a local tag is unavailable. Choose Search in Saved Messages for ordinary search.", "Поиск по тексту внутри локального тега недоступен. Для обычного поиска выберите «Поиск» в Избранном.") }
-    func error(_ error: LocalSavedTagsError) -> String {
+    func error(_ error: EngineLocalSavedTagsError) -> String {
         switch error {
         case .invalidName: return self.text("Use a nonempty name, up to 64 characters / 256 UTF-8 bytes, without control characters.", "Введите непустое имя: до 64 символов / 256 байт UTF-8, без управляющих символов.")
         case .duplicateName: return self.text("A tag with this name already exists.", "Тег с таким именем уже существует.")
@@ -79,7 +78,7 @@ private struct JerkgramSavedTagsEntry: ItemListNodeEntry {
 private final class JerkgramSavedTagsSession {
     private enum SheetColor: Equatable { case accent, destructive }
     let context: AccountContext
-    let selectedIds: [MessageId]
+    let selectedIds: [EngineMessage.Id]
     weak var controller: ViewController?
     private weak var nativeSheet: ActionSheetController?
     private weak var nativeNamePrompt: AlertScreen?
@@ -96,17 +95,17 @@ private final class JerkgramSavedTagsSession {
     private let catalogueSubscription = MetaDisposable()
     private let summarySubscription = MetaDisposable()
     private let mutationSubscription = MetaDisposable()
-    private var tags: [LocalSavedTag] = []
+    private var tags: [EngineLocalSavedTag] = []
     private var revision: Int64?
     private var summary: LocalSavedTagsSelectionSummary?
     private var mutating = false
     private var editing = false
     private var editingTag: String?
     private var draft = ""
-    private var error: LocalSavedTagsError?
+    private var error: EngineLocalSavedTagsError?
     private var notice: String?
 
-    init(context: AccountContext, selectedIds: [MessageId]) {
+    init(context: AccountContext, selectedIds: [EngineMessage.Id]) {
         self.context = context
         // Keep raw count: never truncate to satisfy the 1000-ID quota.
         self.selectedIds = selectedIds
@@ -114,7 +113,7 @@ private final class JerkgramSavedTagsSession {
     }
     deinit { self.stop() }
     private func changed() { self.serial &+= 1; self.changes.set(self.serial) }
-    var canEdit: Bool { return !self.mutating && JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) }
+    var canEdit: Bool { return !self.mutating && EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) }
     private var strings: JerkgramSavedTagsStrings { return JerkgramSavedTagsStrings(self.presentation.strings) }
     func start() {
         guard !self.visible else { return }
@@ -163,7 +162,7 @@ private final class JerkgramSavedTagsSession {
         guard self.visible else { return }
         self.context.sharedContext.mainWindow?.present(sheet, on: .root)
     }
-    private func nativeName(_ tag: LocalSavedTag?) {
+    private func nativeName(_ tag: EngineLocalSavedTag?) {
         let generation = self.generation
         self.nativePrompt.set((self.context.availableReactions |> filter { $0 != nil } |> take(1) |> deliverOnMainQueue).start(next: { [weak self] available in
             guard let self, self.visible, self.generation == generation,
@@ -216,7 +215,7 @@ private final class JerkgramSavedTagsSession {
             switch result {
             case let .failure(error):
                 self.error = error
-                if !JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
+                if !EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
                     self.tags = []; self.revision = nil; self.summary = nil
                 }
             case let .success(catalogue):
@@ -242,14 +241,14 @@ private final class JerkgramSavedTagsSession {
             case let .success(summary): self.summary = summary
             case let .failure(error):
                 self.error = error
-                if !JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
+                if !EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
                     self.tags = []; self.revision = nil; self.summary = nil
                 }
             }
             self.changed()
         }))
     }
-    private func run<T>(_ signal: Signal<Result<T, LocalSavedTagsError>, NoError>, success: @escaping () -> Void = {}) {
+    private func run<T>(_ signal: Signal<Result<T, EngineLocalSavedTagsError>, NoError>, success: @escaping () -> Void = {}) {
         guard !self.mutating else { return }
         self.mutating = true; self.error = nil; self.notice = nil
         let generation = self.generation
@@ -263,7 +262,7 @@ private final class JerkgramSavedTagsSession {
                 success()
             case let .failure(error):
                 self.error = error
-                if !JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
+                if !EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
                     self.tags = []; self.revision = nil; self.summary = nil
                 }
             }
@@ -379,7 +378,7 @@ private final class JerkgramSavedTagsSession {
 
 private final class JerkgramSavedTagsController: ItemListController {
     private let session: JerkgramSavedTagsSession
-    init(context: AccountContext, selectedIds: [MessageId]) {
+    init(context: AccountContext, selectedIds: [EngineMessage.Id]) {
         let session = JerkgramSavedTagsSession(context: context, selectedIds: selectedIds)
         self.session = session
         let presentation = context.sharedContext.currentPresentationData.with { $0 }
@@ -395,7 +394,7 @@ private final class JerkgramSavedTagsController: ItemListController {
     deinit { self.session.stop() }
 }
 
-func jerkgramSavedTagsController(context: AccountContext, selectedMessageIds: [MessageId] = []) -> NavigationController {
+func jerkgramSavedTagsController(context: AccountContext, selectedMessageIds: [EngineMessage.Id] = []) -> NavigationController {
     let controller = JerkgramSavedTagsController(context: context, selectedIds: selectedMessageIds)
     let theme = context.sharedContext.currentPresentationData.with { $0.theme }
     let navigation = NavigationController(mode: .single, theme: NavigationControllerTheme(presentationTheme: theme))
@@ -403,8 +402,8 @@ func jerkgramSavedTagsController(context: AccountContext, selectedMessageIds: [M
     return navigation
 }
 
-func jerkgramPresentSavedTagsController(context: AccountContext, selectedMessageIds: [MessageId] = []) {
-    guard JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: context.account.peerId.toInt64()) else { return }
+func jerkgramPresentSavedTagsController(context: AccountContext, selectedMessageIds: [EngineMessage.Id] = []) {
+    guard EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: context.account.peerId.toInt64()) else { return }
     let session = JerkgramSavedTagsSession(context: context, selectedIds: selectedMessageIds)
     session.presentNative()
 }
@@ -432,22 +431,22 @@ final class JerkgramLocalSavedTagsHistory {
     private let service: LocalSavedTagsService
     private let provider: LocalSavedTagsPageProvider
     private struct PageRequest {
-        let cursor: LocalSavedTagsCursor?
-        let direction: LocalSavedTagsDirection
+        let cursor: EngineLocalSavedTagsCursor?
+        let direction: EngineLocalSavedTagsDirection
     }
     private let messageDisposable = MetaDisposable()
     private var messageGeneration: UInt64 = 0
-    private var observedIds = Set<MessageId>()
-    private var observedMessages: [MessageId: Message] = [:]
+    private var observedIds = Set<EngineMessage.Id>()
+    private var observedMessages: [EngineMessage.Id: EngineRawMessage] = [:]
     // Only retained indexed memberships own retry metadata (at most135 IDs).
-    private var rowRequests: [MessageId: PageRequest] = [:]
+    private var rowRequests: [EngineMessage.Id: PageRequest] = [:]
     private var lastRequest = PageRequest(cursor: nil, direction: .earlier)
     private var failedRequest: PageRequest?
     private var unavailableRequest: PageRequest?
     private let requestDisposable = MetaDisposable()
     private let catalogueDisposable = MetaDisposable()
     private let accountDisposable = MetaDisposable()
-    private let views = Promise<(MessageHistoryView, ViewUpdateType)>()
+    private let views = Promise<(EngineRawMessageHistoryView, EngineViewUpdateType)>()
     private var generation: UInt64 = 0
     private var disposed = false
     private var loading = false
@@ -491,7 +490,7 @@ final class JerkgramLocalSavedTagsHistory {
                 self.rowRequests.removeAll(); self.failedRequest = nil; self.unavailableRequest = nil
                 self.request(cursor: nil, direction: .earlier)
             case .failure:
-                if !JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
+                if !EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) {
                     self.dispose(); DispatchQueue.main.async { [weak self] in self?.cleared() }; return
                 }
                 self.status?(self.strings.text("Local tags unavailable. Clear the filter and retry.", "Локальные теги недоступны. Сбросьте фильтр и повторите."))
@@ -506,7 +505,7 @@ final class JerkgramLocalSavedTagsHistory {
         self.requestDisposable.dispose(); self.catalogueDisposable.dispose(); self.accountDisposable.dispose()
         self.provider.dispose(); self.service.dispose()
     }
-    var signal: Signal<(MessageHistoryView, ViewUpdateType), NoError> { return self.views.get() }
+    var signal: Signal<(EngineRawMessageHistoryView, EngineViewUpdateType), NoError> { return self.views.get() }
     private func resetRetainedMessages() {
         self.messageGeneration &+= 1
         self.messageDisposable.set(nil)
@@ -539,15 +538,15 @@ final class JerkgramLocalSavedTagsHistory {
         let messages = rows.compactMap { self.observedMessages[$0.entry.id] }.sorted { $0.index < $1.index }
         // Local boundaries are NOT Postbox holes. Only loadBoundary below may
         // request an adjacent indexed page; ordinary hole filling stays disabled.
-        let view = MessageHistoryView(tag: nil, namespaces: .all,
-            entries: messages.map { MessageHistoryEntry(message: $0, isRead: true, location: nil, monthLocation: nil, attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)) },
+        let view = EngineRawMessageHistoryView(tag: nil, namespaces: .all,
+            entries: messages.map { EngineRawMessageHistoryEntry(message: $0, isRead: true, location: nil, monthLocation: nil, attributes: EngineRawMutableMessageHistoryEntryAttributes(authorIsContact: false)) },
             holeEarlier: false, holeLater: false, isLoading: loading && messages.isEmpty)
         self.views.set(.single((view, self.first ? .Initial : .Generic)))
         self.first = false
         let missing = rows.filter { self.observedMessages[$0.entry.id] == nil }.count
         if reportUnavailable && missing > 0 { self.status?(self.strings.text("\(missing) tagged messages unavailable in this window. Tap Retry; membership is preserved.", "\(missing) сообщений с тегом в этом окне недоступны. Нажмите «Повторить»; назначения тегов сохранены.")) }
     }
-    private func request(cursor: LocalSavedTagsCursor?, direction: LocalSavedTagsDirection) {
+    private func request(cursor: EngineLocalSavedTagsCursor?, direction: EngineLocalSavedTagsDirection) {
         guard !self.disposed, !self.loading else { return }
         self.generation &+= 1
         let generation = self.generation
@@ -595,7 +594,7 @@ final class JerkgramLocalSavedTagsHistory {
         // the provider's bounded window, but never substitutes the newest page.
         self.request(cursor: request.cursor, direction: request.direction)
     }
-    func contains(_ index: MessageIndex) -> Bool {
+    func contains(_ index: EngineMessage.Index) -> Bool {
         return self.content?.windows.joined().contains(where: { $0.entry.id == index.id }) == true
     }
 }

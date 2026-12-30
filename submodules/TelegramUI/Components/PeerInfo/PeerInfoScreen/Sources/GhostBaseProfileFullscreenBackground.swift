@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import AVFoundation
 import Display
-import Postbox
 import TelegramCore
 import AvatarNode
 import AccountContext

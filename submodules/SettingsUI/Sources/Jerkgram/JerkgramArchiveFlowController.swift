@@ -5,7 +5,6 @@ import CryptoKit
 import Display
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramPresentationData
 import PresentationDataUtils
 import AccountContext
@@ -69,7 +68,7 @@ private let jerkgramPortableBooleanKeys: [String] = [
     "jerkgram.Gram.LocalBalance.Enabled",
     "jerkgram.Messages.HideBlockedMessages", "jerkgram.Messages.HideBlockedReactions",
     JerkgramSponsoredContentPolicy.preferenceKey, JerkgramDefaultFolderSettings.preferenceKey,
-    JerkgramTranslationSettings.preferenceKey, JerkgramLocalPremiumPolicy.savedTagsKey,
+    JerkgramTranslationSettings.preferenceKey, EngineJerkgramLocalPremiumPolicy.savedTagsKey,
 ]
 
 private let jerkgramPortableStringKeys = [
@@ -86,7 +85,7 @@ private let jerkgramPortableIntegerKeys = [
 ]
 
 private let jerkgramPortableGlobalBooleanKeys = [
-    JerkgramLocalPremiumPolicy.preferenceKey, JerkgramAppIconAccess.preferenceKey,
+    EngineJerkgramLocalPremiumPolicy.preferenceKey, JerkgramAppIconAccess.preferenceKey,
 ]
 
 private func jerkgramValidatePortableSettings(_ snapshot: JerkgramSettingsSnapshot) throws {
@@ -107,7 +106,7 @@ private func jerkgramValidatePortableSettings(_ snapshot: JerkgramSettingsSnapsh
         _ = try JerkgramLocalAppearanceBackup.decode(appearance, accountPeerId: snapshot.accountPeerId, testing: false)
     }
     if let tags = snapshot.localSavedTags {
-        _ = try LocalSavedTagsPortableSnapshot.decode(tags, peer: snapshot.accountPeerId, testing: false)
+        _ = try EngineLocalSavedTagsPortableSnapshot.decode(tags, peer: snapshot.accountPeerId, testing: false)
     }
     if let localChatFolders = snapshot.localChatFolders {
         _ = try JerkgramLocalChatFolderBackup.decode(localChatFolders)
@@ -439,7 +438,7 @@ private func jerkgramPresentConfirmedArchiveExport(context: AccountContext, cont
             _ = try jerkgramArchiveOwnedPath(root: jerkgramCoreRootURL(), relative: "accounts/\(accountPeerId)/events.jsonl")
             let canonical = try eventStore.archiveEventsForExport(accountPeerId: accountPeerId, maximumPlaintextBytes: 64 * 1024 * 1024)
             let portable = try JerkgramNativeHistoryPortableMerge(accountPeerId: accountPeerId, canonical: canonical)
-            var cursor: MessageIndex?
+            var cursor: EngineMessage.Index?
             repeat {
                 try jerkgramRequireArchiveAccess(context.account)
                 let admission = JerkgramArchiveFolderAdmission()
@@ -1099,7 +1098,7 @@ private func jerkgramValidatePortableMediaEvents(_ events: [JerkgramCanonicalEve
     for event in events where event.payload.metadata["portableNativeMedia"] != nil {
         let reference = try JerkgramNativeRetainedMediaReference.from(event: event, accountPeerId: accountPeerId)
         guard reference.namespace == Namespaces.Message.Cloud,
-              PeerId(reference.chatPeerId).namespace != Namespaces.Peer.SecretChat else { throw CocoaError(.fileReadCorruptFile) }
+              EnginePeer.Id(reference.chatPeerId).namespace != Namespaces.Peer.SecretChat else { throw CocoaError(.fileReadCorruptFile) }
     }
 }
 
@@ -1171,9 +1170,9 @@ private func jerkgramCompleteArchiveImportPresentation(_ settings: JerkgramSetti
                 let id = settings.accountPeerId
                 for (key, value) in settings.globalToggles ?? [:] {
                     UserDefaults.standard.set(value, forKey: key)
-                    if key == JerkgramLocalPremiumPolicy.preferenceKey { JerkgramLocalPremiumPolicy.update(masterEnabled: value) }
+                    if key == EngineJerkgramLocalPremiumPolicy.preferenceKey { EngineJerkgramLocalPremiumPolicy.update(masterEnabled: value) }
                 }
-                if let value = settings.toggles[JerkgramLocalPremiumPolicy.savedTagsKey] { JerkgramLocalPremiumPolicy.updateTags(accountPeerId: id, enabled: value) }
+                if let value = settings.toggles[EngineJerkgramLocalPremiumPolicy.savedTagsKey] { EngineJerkgramLocalPremiumPolicy.updateTags(accountPeerId: id, enabled: value) }
                 if let value = settings.toggles[JerkgramSponsoredContentPolicy.preferenceKey] { JerkgramSponsoredContentPolicy.update(accountPeerId: id, enabled: value) }
                 if let value = settings.toggles[JerkgramDefaultFolderSettings.preferenceKey] { JerkgramDefaultFolderSettings.update(accountPeerId: id, enabled: value) }
                 if let value = settings.toggles[JerkgramTranslationSettings.preferenceKey] { JerkgramTranslationSettings.update(accountPeerId: id, enabled: value) }
@@ -1388,7 +1387,7 @@ private func jerkgramValidateExpandedArchive(root: URL, manifestData: Data, acco
         guard let reference = try? JerkgramNativeRetainedMediaReference(relativePath: relative,
             byteCount: descriptor.byteCount, sha256: descriptor.sha256.lowercased()),
             reference.namespace == Namespaces.Message.Cloud,
-            PeerId(reference.chatPeerId).namespace != Namespaces.Peer.SecretChat else { continue }
+            EnginePeer.Id(reference.chatPeerId).namespace != Namespaces.Peer.SecretChat else { continue }
         try portable.includeMedia(reference)
     }
     try jerkgramValidatePortableMediaEvents(portable.events, accountPeerId: accountPeerId)

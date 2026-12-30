@@ -6,7 +6,6 @@ import UIKit
 import Display
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramPresentationData
 import ItemListUI
 import AccountContext
@@ -2008,62 +2007,6 @@ private func jerkgramVisibleFeed<T>(visible: Signal<Bool, NoError>, initial: T, 
     })
 }
 
-private func jerkgramAboutChannelState(
-    context: AccountContext,
-    enabled: Bool,
-    username: String
-) -> Signal<JerkgramAboutChannelState, NoError> {
-    guard enabled else {
-        return .single(.unavailable)
-    }
-
-    return context.engine.peers.resolvePeerByName(name: username, referrer: nil)
-    |> mapToSignal { result -> Signal<JerkgramAboutChannelState, NoError> in
-        switch result {
-        case .progress:
-            return .single(.loading)
-        case let .result(peer):
-            guard let peer else {
-                return .single(.unavailable)
-            }
-
-            let history = context.account.postbox
-                .aroundMessageHistoryViewForLocation(
-                    .peer(peerId: peer.id, threadId: nil),
-                    anchor: .upperBound,
-                    ignoreMessagesInTimestampRange: nil,
-                    ignoreMessageIds: Set(),
-                    count: 10,
-                    clipHoles: false,
-                    fixedCombinedReadStates: nil,
-                    topTaggedMessageIdNamespaces: Set(),
-                    tag: nil,
-                    appendMessagesFromTheSameGroup: false,
-                    namespaces: .not(Namespaces.Message.allNonRegular),
-                    orderStatistics: []
-                )
-            let poll: Signal<Void, NoError> = .single(Void())
-            |> then(
-                context.account.viewTracker.polledChannel(peerId: peer.id)
-            )
-
-            return combineLatest(history, poll)
-            |> map { viewData, _ -> JerkgramAboutChannelState in
-                let (view, _, _) = viewData
-                let raw = view.entries.last?.message.text ?? ""
-                let compact = raw
-                    .split(whereSeparator: { $0.isWhitespace })
-                    .joined(separator: " ")
-                return .available(
-                    peer: peer,
-                    preview: String(compact.prefix(160))
-                )
-            }
-        }
-    }
-    |> distinctUntilChanged
-}
-
 private let jerkgramSettingsDidImportNotification = Notification.Name("JerkgramSettingsDidImport")
 
 func jerkgramNotifySettingsImported(accountPeerId: Int64) {
@@ -2352,11 +2295,11 @@ private func ghostBaseSettingsEntries(
 
     if page == .localPremium {
         let ru = strings.languageCode.hasPrefix("ru")
-        let masterEnabled = JerkgramLocalPremiumPolicy.enabled
+        let masterEnabled = EngineJerkgramLocalPremiumPolicy.enabled
         let appearance = context.jerkgramLocalAppearance.snapshot
         var result: [GhostBaseSettingsEntry] = [
             .header(0, strings.localPremium),
-            .toggle(0, 1, JerkgramLocalPremiumPolicy.preferenceKey, ru ? "Включить локальный Premium" : "Enable Local Premium", JerkgramLocalPremiumPolicy.enabled),
+            .toggle(0, 1, EngineJerkgramLocalPremiumPolicy.preferenceKey, ru ? "Включить локальный Premium" : "Enable Local Premium", EngineJerkgramLocalPremiumPolicy.enabled),
             .header(1, strings.appearance),
             .toggle(1, 1, JerkgramAppIconAccess.preferenceKey, JerkgramAppIconAccess.title(languageCode: strings.languageCode), JerkgramAppIconAccess.storedUnlockEnabled, enabled: masterEnabled),
             .header(2, ru ? "Загрузки" : "Downloads"),
@@ -2365,7 +2308,7 @@ private func ghostBaseSettingsEntries(
             .header(3, strings.messages),
             .toggle(3, 1, JerkgramSponsoredContentPolicy.preferenceKey, strings.removeSponsored, state.removeSponsored, enabled: masterEnabled),
             .toggle(3, 2, JerkgramTranslationSettings.preferenceKey, strings.localTranslation, state.enhancedTranslation, enabled: masterEnabled),
-            .toggle(3, 3, JerkgramLocalPremiumPolicy.savedTagsKey, ru ? "Локальные теги Избранного" : "Local Saved Messages Tags", JerkgramLocalPremiumPolicy.storedTagsEnabled(accountPeerId: context.account.peerId.toInt64()), enabled: masterEnabled),
+            .toggle(3, 3, EngineJerkgramLocalPremiumPolicy.savedTagsKey, ru ? "Локальные теги Избранного" : "Local Saved Messages Tags", EngineJerkgramLocalPremiumPolicy.storedTagsEnabled(accountPeerId: context.account.peerId.toInt64()), enabled: masterEnabled),
             .info(3, strings.localPremiumScopeHint)
         ]
         if !isBotAccount {
@@ -3211,7 +3154,7 @@ private func ghostBaseSettingsPageController(
     // subscription without changing the arity or closure shape of whatever
     // combineLatest the release chain already uses.
     let premiumChanges: Signal<Void, NoError> = page == .localPremium ? Signal { subscriber in
-        let observer = NotificationCenter.default.addObserver(forName: JerkgramLocalPremiumPolicy.changed, object: nil, queue: .main) { _ in subscriber.putNext(()) }
+        let observer = NotificationCenter.default.addObserver(forName: EngineJerkgramLocalPremiumPolicy.changed, object: nil, queue: .main) { _ in subscriber.putNext(()) }
         subscriber.putNext(())
         return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
     } : .single(())
@@ -3951,8 +3894,8 @@ private func ghostBaseSettingsPageController(
             }
             return
         }
-        let premiumKeys: Set<String> = [JerkgramAppIconAccess.preferenceKey, JerkgramSponsoredContentPolicy.preferenceKey, JerkgramTranslationSettings.preferenceKey, JerkgramLocalPremiumPolicy.savedTagsKey, "jerkgram.LocalPremium.EmojiStatus", "jerkgram.LocalPremium.ProfileColors"]
-        guard !premiumKeys.contains(key) || JerkgramLocalPremiumPolicy.enabled else { return }
+        let premiumKeys: Set<String> = [JerkgramAppIconAccess.preferenceKey, JerkgramSponsoredContentPolicy.preferenceKey, JerkgramTranslationSettings.preferenceKey, EngineJerkgramLocalPremiumPolicy.savedTagsKey, "jerkgram.LocalPremium.EmojiStatus", "jerkgram.LocalPremium.ProfileColors"]
+        guard !premiumKeys.contains(key) || EngineJerkgramLocalPremiumPolicy.enabled else { return }
         updateState { state in
             var updated = state
             guard state.ghostEnabled || !jerkgramGhostConfiguredFlags(state).keys.contains(key) else { return updated }
@@ -3960,18 +3903,18 @@ private func ghostBaseSettingsPageController(
             switch key {
             case GhostBaseKey.ghostEnabled:
                 updated.ghostEnabled = value
-            case JerkgramLocalPremiumPolicy.preferenceKey:
-                UserDefaults.standard.set(value, forKey: JerkgramLocalPremiumPolicy.preferenceKey)
-                JerkgramLocalPremiumPolicy.update(masterEnabled: value)
-            case JerkgramLocalPremiumPolicy.savedTagsKey:
-                guard JerkgramLocalPremiumPolicy.enabled else { return updated }
-                UserDefaults.standard.set(value, forKey: JerkgramLocalPremiumPolicy.scopedTagsKey(accountPeerId: accountPeerId))
-                JerkgramLocalPremiumPolicy.updateTags(accountPeerId: accountPeerId, enabled: value)
+            case EngineJerkgramLocalPremiumPolicy.preferenceKey:
+                UserDefaults.standard.set(value, forKey: EngineJerkgramLocalPremiumPolicy.preferenceKey)
+                EngineJerkgramLocalPremiumPolicy.update(masterEnabled: value)
+            case EngineJerkgramLocalPremiumPolicy.savedTagsKey:
+                guard EngineJerkgramLocalPremiumPolicy.enabled else { return updated }
+                UserDefaults.standard.set(value, forKey: EngineJerkgramLocalPremiumPolicy.scopedTagsKey(accountPeerId: accountPeerId))
+                EngineJerkgramLocalPremiumPolicy.updateTags(accountPeerId: accountPeerId, enabled: value)
             case "jerkgram.LocalPremium.EmojiStatus":
-                guard JerkgramLocalPremiumPolicy.enabled else { return updated }
+                guard EngineJerkgramLocalPremiumPolicy.enabled else { return updated }
                 context.jerkgramLocalAppearance.update { $0.emojiEnabled = value }
             case "jerkgram.LocalPremium.ProfileColors":
-                guard JerkgramLocalPremiumPolicy.enabled else { return updated }
+                guard EngineJerkgramLocalPremiumPolicy.enabled else { return updated }
                 context.jerkgramLocalAppearance.update { $0.colorsEnabled = value }
             case JerkgramAppIconAccess.preferenceKey:
                 UserDefaults.standard.set(value, forKey: JerkgramAppIconAccess.preferenceKey)
@@ -4187,9 +4130,9 @@ private func ghostBaseSettingsPageController(
             onWillAppear: reloadSettings, action: { key, value in
                 if let value {
                     arguments.updateBool(key, value)
-                } else if key == "downloadBoost", JerkgramLocalPremiumPolicy.enabled {
+                } else if key == "downloadBoost", EngineJerkgramLocalPremiumPolicy.enabled {
                     let picker = jerkgramDownloadBoostController(context: context, selected: stateValue.with { $0.downloadBoost }, select: { mode in
-                        guard JerkgramLocalPremiumPolicy.enabled else { return }
+                        guard EngineJerkgramLocalPremiumPolicy.enabled else { return }
                         updateState { current in var updated = current; updated.downloadBoost = mode; return updated }
                     })
                     screen?.push(picker)
@@ -4303,9 +4246,9 @@ private func ghostBaseSettingsPageController(
     }
 
     openDownloadBoostImpl = { [weak controller] in
-        guard JerkgramLocalPremiumPolicy.enabled else { return }
+        guard EngineJerkgramLocalPremiumPolicy.enabled else { return }
         let picker = jerkgramDownloadBoostController(context: context, selected: stateValue.with { $0.downloadBoost }, select: { mode in
-            guard JerkgramLocalPremiumPolicy.enabled else { return }
+            guard EngineJerkgramLocalPremiumPolicy.enabled else { return }
             updateState { current in
                 var updated = current
                 updated.downloadBoost = mode

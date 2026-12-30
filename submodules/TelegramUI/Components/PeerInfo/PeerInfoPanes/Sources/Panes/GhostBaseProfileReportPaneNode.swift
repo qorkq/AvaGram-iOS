@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
@@ -644,7 +643,7 @@ private enum GhostBaseProfileReportStoreV11G {
 public func ghostBaseRecordObservedProfileV11G(
     historyToken: JerkgramLegacyProfileHistoryToken,
     peer: EnginePeer,
-    cachedData: CachedPeerData?
+    cachedData: EngineCachedPeerData?
 ) {
     let about = (cachedData as? CachedUserData)?.about
     let snapshot = GhostBaseObservedProfileSnapshotV11G(

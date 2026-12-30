@@ -12,7 +12,6 @@ import MultilineTextComponent
 import PlainButtonComponent
 import UIKitRuntimeUtils
 import TelegramCore
-import Postbox
 import EmojiStatusComponent
 import SwiftSignalKit
 import ContextUI
@@ -669,11 +668,11 @@ final class ChatSearchTitleAccessoryPanelNode: ChatTitleAccessoryPanelNode, Chat
     
     private func openLocalTagEditor(id: String?) {
         guard let service = self.localService,
-            JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) else { return }
-        let generation = JerkgramLocalPremiumPolicy.generation
+            EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) else { return }
+        let generation = EngineJerkgramLocalPremiumPolicy.generation
         self.localPromptLoad.set((self.context.availableReactions |> filter { $0 != nil } |> take(1) |> deliverOnMainQueue).start(next: { [weak self, weak service] reactions in
             guard let self, let service, self.localService === service, let params = self.params,
-                JerkgramLocalPremiumPolicy.generation == generation,
+                EngineJerkgramLocalPremiumPolicy.generation == generation,
                 let candidate = reactions?.reactions.first(where: { $0.value == .builtin("👍") }) ?? reactions?.reactions.first else { return }
             let reaction = candidate.value
             let file = candidate.selectAnimation._parse()
@@ -684,8 +683,8 @@ final class ChatSearchTitleAccessoryPanelNode: ChatTitleAccessoryPanelNode, Chat
             value: current?.name ?? "", reaction: reaction, file: file, characterLimit: 64,
             apply: { [weak self, weak service] name in
                 guard let self, let service, self.localService === service, let name,
-                    JerkgramLocalPremiumPolicy.generation == generation else { return }
-                let mutation: Signal<Result<Int64, LocalSavedTagsError>, NoError>
+                    EngineJerkgramLocalPremiumPolicy.generation == generation else { return }
+                let mutation: Signal<Result<Int64, EngineLocalSavedTagsError>, NoError>
                 if let id { mutation = service.rename(tagId: id, name: name) }
                 else { mutation = service.create(name: name) |> map { $0.map { _ in Int64(0) } } }
                 self.localMutation.set((mutation |> deliverOnMainQueue).start(next: { [weak self] result in
@@ -697,7 +696,7 @@ final class ChatSearchTitleAccessoryPanelNode: ChatTitleAccessoryPanelNode, Chat
         }))
     }
 
-    private func presentLocalTagError(_ error: LocalSavedTagsError) {
+    private func presentLocalTagError(_ error: EngineLocalSavedTagsError) {
         guard let params = self.params else { return }
         self.interfaceInteraction?.presentController(textAlertController(context: self.context, title: nil,
             text: JerkgramSavedTagsStrings(params.interfaceState.strings).error(error),
@@ -756,7 +755,7 @@ final class ChatSearchTitleAccessoryPanelNode: ChatTitleAccessoryPanelNode, Chat
             let title = file == nil ? tag.name : String(tag.name.dropFirst()).trimmingCharacters(in: .whitespaces)
             add(id: tag.id, item: Item(reaction: file == nil ? .builtin("🏷") : reaction, count: Int(tag.count), title: title, file: file), action: { [weak self] in
                 guard let self, self.localService != nil,
-                    JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) else { return }
+                    EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: self.context.account.peerId.toInt64()) else { return }
                 self.interfaceInteraction?.updateHistoryFilter { filter in
                     filter?.localSavedTagId == tag.id ? nil : ChatPresentationInterfaceState.HistoryFilter(localSavedTagId: tag.id)
                 }

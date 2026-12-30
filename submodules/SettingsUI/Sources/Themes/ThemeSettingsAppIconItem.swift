@@ -4,7 +4,6 @@ import Display
 import AsyncDisplayKit
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramPresentationData
 import ItemListUI
 import PresentationDataUtils
@@ -15,7 +14,7 @@ enum JerkgramAppIconAccess {
     static let preferenceKey = "jerkgram.LocalPremium.AppIcons"
 
     static var storedUnlockEnabled: Bool { UserDefaults.standard.bool(forKey: self.preferenceKey) }
-    static var unlockEnabled: Bool { JerkgramLocalPremiumPolicy.effective(storedUnlockEnabled) }
+    static var unlockEnabled: Bool { EngineJerkgramLocalPremiumPolicy.effective(storedUnlockEnabled) }
 
     static func isLocked(iconIsPremium: Bool, accountIsPremium: Bool) -> Bool {
         return iconIsPremium && !accountIsPremium && !self.unlockEnabled

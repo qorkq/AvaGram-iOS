@@ -1,5 +1,4 @@
 import Foundation
-import Postbox
 import UIKit
 import TelegramCore
 import AsyncDisplayKit
@@ -999,7 +998,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
 
         // Use current Saved IDs. Album context and an active batch retain every
         // selected ID; never substitute an original forward or minimum album ID.
-        if JerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: context.account.peerId.toInt64()), chatPresentationInterfaceState.chatLocation.peerId == context.account.peerId,
+        if EngineJerkgramLocalPremiumPolicy.savedTagsEnabled(accountPeerId: context.account.peerId.toInt64()), chatPresentationInterfaceState.chatLocation.peerId == context.account.peerId,
             chatPresentationInterfaceState.subject != .scheduledMessages {
             let localTagIds = chatPresentationInterfaceState.interfaceState.selectionState.map { Array($0.selectedIds) }
                 ?? (selectAll ? messages.map { $0.id } : [message.id])
@@ -4336,7 +4335,7 @@ private struct GhostBaseEditHistoryVersion: Equatable {
     let inlineStickerFiles: [TelegramMediaFile]
 }
 
-private func ghostBaseLoadEditHistoryVersions(message: Message) -> [GhostBaseEditHistoryVersion] {
+private func ghostBaseLoadEditHistoryVersions(message: EngineRawMessage) -> [GhostBaseEditHistoryVersion] {
     var result: [GhostBaseEditHistoryVersion] = []
 
     if let attribute = message.attributes.first(where: { $0 is GhostBaseMessageAttribute }) as? GhostBaseMessageAttribute {
@@ -4383,16 +4382,16 @@ private func ghostBaseLoadEditHistoryVersions(message: Message) -> [GhostBaseEdi
 private final class GhostBaseEditHistoryChatContents: ChatCustomContentsProtocol {
     let kind: ChatCustomContentsKind = .hashTagSearch(publicPosts: false)
     let ghostBaseSuppressSearchJump: Bool = true
-    private let historyViewValue: MessageHistoryView
+    private let historyViewValue: EngineRawMessageHistoryView
 
     var previewMessages: [EngineMessage] { self.historyViewValue.entries.map { EngineMessage($0.message) } }
 
-    init(baseMessage: Message, versions: [GhostBaseEditHistoryVersion]) {
-        var messages: [Message] = []
+    init(baseMessage: EngineRawMessage, versions: [GhostBaseEditHistoryVersion]) {
+        var messages: [EngineRawMessage] = []
 
         for (offset, version) in versions.enumerated() {
             let offsetValue = Int32(offset + 1)
-            let messageId = MessageId(
+            let messageId = EngineMessage.Id(
                 peerId: baseMessage.id.peerId,
                 namespace: baseMessage.id.namespace,
                 id: baseMessage.id.id - 100000 - offsetValue
@@ -4405,7 +4404,7 @@ private final class GhostBaseEditHistoryChatContents: ChatCustomContentsProtocol
                 timestamp = baseMessage.timestamp - Int32(max(1, versions.count - offset))
             }
 
-            let message = Message(
+            let message = EngineRawMessage(
                 stableId: baseMessage.stableId &+ UInt32(offset + 1),
                 stableVersion: baseMessage.stableVersion &+ UInt32(offset + 1),
                 id: messageId,
@@ -4415,15 +4414,15 @@ private final class GhostBaseEditHistoryChatContents: ChatCustomContentsProtocol
                 threadId: nil,
                 timestamp: timestamp,
                 flags: baseMessage.flags,
-                tags: MessageTags(),
-                globalTags: GlobalMessageTags(),
-                localTags: LocalMessageTags(),
+                tags: EngineMessage.Tags(),
+                globalTags: EngineMessage.GlobalTags(),
+                localTags: EngineMessage.LocalTags(),
                 customTags: [],
                 forwardInfo: nil,
                 author: baseMessage.author,
                 text: version.text.isEmpty ? "∅" : version.text,
                 attributes: {
-                    var attributes: [MessageAttribute] = []
+                    var attributes: [EngineMessage.Attribute] = []
                     if !version.entities.isEmpty {
                         attributes.append(TextEntitiesMessageAttribute(entities: version.entities))
                     }
@@ -4446,16 +4445,16 @@ private final class GhostBaseEditHistoryChatContents: ChatCustomContentsProtocol
 
         messages.sort(by: { $0.index < $1.index })
 
-        self.historyViewValue = MessageHistoryView(
+        self.historyViewValue = EngineRawMessageHistoryView(
             tag: nil,
             namespaces: .just(Set([Namespaces.Message.Cloud])),
             entries: messages.map {
-                MessageHistoryEntry(
+                EngineRawMessageHistoryEntry(
                     message: $0,
                     isRead: true,
                     location: nil,
                     monthLocation: nil,
-                    attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)
+                    attributes: EngineRawMutableMessageHistoryEntryAttributes(authorIsContact: false)
                 )
             },
             holeEarlier: false,
@@ -4464,7 +4463,7 @@ private final class GhostBaseEditHistoryChatContents: ChatCustomContentsProtocol
         )
     }
 
-    var historyView: Signal<(MessageHistoryView, ViewUpdateType), NoError> {
+    var historyView: Signal<(EngineRawMessageHistoryView, EngineViewUpdateType), NoError> {
         return .single((self.historyViewValue, .Initial))
     }
 
@@ -4499,7 +4498,7 @@ private final class GhostBaseEditHistoryChatContents: ChatCustomContentsProtocol
 
 // Settings preview bridge: only supplied in-memory attributes are read. No defaults
 // fallback and no Postbox mutation, even if a sample id matches a real message.
-func jerkgramBuildPreviewEditHistoryMessages(message: Message) -> [EngineMessage] {
+func jerkgramBuildPreviewEditHistoryMessages(message: EngineRawMessage) -> [EngineMessage] {
     let attribute = message.attributes.compactMap { $0 as? GhostBaseMessageAttribute }.first
     let versions = (attribute?.editHistoryTexts ?? []).enumerated().map { index, text in
         let dates = attribute?.editHistoryDates ?? []

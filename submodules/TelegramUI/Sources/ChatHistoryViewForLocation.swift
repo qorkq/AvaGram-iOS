@@ -116,13 +116,11 @@ func chatHistoryViewForLocation(
             
                 let isPossibleIntroLoaded: Signal<Bool, NoError>
                 if case let .peer(id) = chatLocation, id.namespace == Namespaces.Peer.CloudUser {
-                    isPossibleIntroLoaded = account.postbox.transaction { transaction -> Bool in
-                        return (transaction.getPeer(account.peerId) as? TelegramUser)?.botInfo != nil
-                    }
-                    |> mapToSignal { isBot -> Signal<Bool, NoError> in
+                    isPossibleIntroLoaded = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: account.peerId))
+                    |> mapToSignal { accountPeer -> Signal<Bool, NoError> in
                         // Bot full-user hydration is unavailable; an optional intro
                         // must not keep already imported messages behind Loading.
-                        if isBot { return .single(true) }
+                        if case let .user(user)? = accountPeer, user.botInfo != nil { return .single(true) }
                         return context.engine.data.subscribe(
                             TelegramEngine.EngineData.Item.Peer.BusinessIntro(id: id)
                         )
