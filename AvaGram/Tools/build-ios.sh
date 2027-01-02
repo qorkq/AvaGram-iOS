@@ -24,7 +24,9 @@ cp "$rule" "$work/ios_rules.bzl"
 cp versions.json "$work/versions.json"
 cp .bazelrc "$work/bazelrc"
 cp build-system/Make/Make.py "$work/Make.py"
+cp submodules/TelegramCore/BUILD "$work/TelegramCore.BUILD"
 cleanup() {
+  cp "$work/TelegramCore.BUILD" submodules/TelegramCore/BUILD
   cp "$work/build-td-bazel.sh" "$td_rule"
   cp "$work/ios_rules.bzl" "$rule"
   cp "$work/versions.json" versions.json
@@ -123,6 +125,42 @@ case "$xcode_version" in
   *) echo "Unexpected Xcode version." >&2; exit 1 ;;
 esac
 target_args=()
+if [[ "${3:-}" == sync ]]; then
+  # Keep the pinned model/runtime where available. A hosted Mac can ship
+  # another iOS image. Only change the runner, never the suite or assertions.
+  xcrun simctl list devices available -j > "$work/available.json"
+  python3 - "$work/available.json" <<'PYSIM'
+import json, re, sys
+from pathlib import Path
+choices = []
+for runtime, devices in json.loads(Path(sys.argv[1]).read_text())["devices"].items():
+    match = re.search(r"[.]iOS-([0-9]+)-([0-9]+)(?:-[0-9]+)?$", runtime)
+    if not match:
+        continue
+    version = ".".join(match.groups())
+    for device in devices:
+        name = device["name"]
+        if (not device.get("isAvailable") or not device.get("deviceTypeIdentifier")
+                or not re.fullmatch(r"iPhone [A-Za-z0-9 +()-]+", name)):
+            continue
+        preference = {("iPhone 17", "26.5"): 0, ("iPhone 17", "27.1"): 1,
+                      ("iPhone 18 Pro", "27.1"): 2}.get((name, version), 3)
+        choices.append((preference, name, version))
+if not choices:
+    sys.exit("No iOS test runtime available")
+_, name, version = min(choices)
+path = Path("submodules/TelegramCore/BUILD")
+text = path.read_text()
+anchor = 'device_type = "iPhone 17",\n    os_version = "26.5",'
+if text.count(anchor) != 1:
+    sys.exit("Review the TelegramCore test runner")
+path.write_text(text.replace(anchor, f'device_type = "{name}",\n    os_version = "{version}",'))
+print(f"TelegramCore sync tests on {name} with iOS {version}")
+PYSIM
+  python3 -u build-system/Make/Make.py ${flags[@]+"${flags[@]}"} --bazelUserRoot="$work/bazel" \
+    test --configurationPath="$config" --xcodeManagedCodesigning --suite sync
+  exit 0
+fi
 if [[ "${3:-}" == td ]]; then
   target_args+=(--target=//AvaGram/Tests/TD:AvaTDCheck)
 fi

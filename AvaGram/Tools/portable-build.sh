@@ -6,15 +6,15 @@ umask 077
 cd "$(dirname "$0")/../.."
 mode="${1:-}"
 case "$mode" in
-  chat|td|ipa) ;;
-  *) echo "Usage: $0 chat|td|ipa /absolute/path/to/output" >&2; exit 2 ;;
+  chat|td|ipa|sync) ;;
+  *) echo "Usage: $0 chat|td|ipa|sync /absolute/path/to/output" >&2; exit 2 ;;
 esac
 out="${2:?Choose an output directory}"
 [[ "$out" == /* ]] || { echo "Use an absolute output path." >&2; exit 2; }
 if [[ -n "${CM_BUILD_ID:-}" ]]; then
   [[ "${CM_BRANCH:-}" == main && "${CM_PULL_REQUEST:-false}" != true && -z "${CM_PULL_REQUEST_NUMBER:-}" ]] || { echo "Use the main branch." >&2; exit 2; }
 fi
-if [[ "$mode" == chat || "$mode" == td ]]; then
+if [[ "$mode" == chat || "$mode" == td || "$mode" == sync ]]; then
   export API_ID=1 API_HASH=00000000000000000000000000000000
 fi
 python3 AvaGram/Tools/configure.py
@@ -29,7 +29,7 @@ if ! version=$(xcodebuild -version 2>/dev/null) || ! grep -Eq "^Xcode $required(
   echo "Check the selected Xcode version on the build Mac. Installing an existing IPA does not require Xcode." >&2
   exit 2
 fi
-if [[ "$mode" == chat ]]; then
+if [[ "$mode" == chat || "$mode" == sync ]]; then
   xcrun simctl list devices available | grep 'iPhone' >/dev/null || { echo "No iPhone simulator runtime found." >&2; exit 2; }
 fi
 

@@ -4,7 +4,29 @@ from pathlib import Path
 import subprocess as sp
 
 
+def prepare_intel_tools(root):
+    # Keep both dependency versions and iOS targets fixed. Only the compilers
+    # that execute on the Intel build machine need different distributions.
+    # GitHub release asset digests from leanprover/lean4 v4.34.1 and
+    # WebAssembly/wasi-sdk wasi-sdk-33.
+    path = root / "MODULE.bazel"
+    source = path.read_text()
+    for old, new, count in [
+        ("lean-4.34.1-darwin_aarch64", "lean-4.34.1-darwin", 2),
+        ("65f22a4f047738ec742667b3247e836a86ebf06eabc12655c3dee00637e37866",
+         "c2fee70250444e46c1106a27bddfef948d1e563eef431eaac05bb946b2f73d3a", 1),
+        ("wasi-sdk-33.0-arm64-macos", "wasi-sdk-33.0-x86_64-macos", 2),
+        ("85c997a2665ead91673b5bb88b7d0df3fc8900df3bfa244f720d478187bbdc78",
+         "18f3f201ba9734e6a4455b0b6410690395a55e9ffa9f6f5066f66083a94b93b3", 1),
+    ]:
+        if source.count(old) != count:
+            raise ValueError("Check host tool versions in MODULE.bazel")
+        source = source.replace(old, new)
+    path.write_text(source)
+
+
 def prepare(root):
+    prepare_intel_tools(root)
     # Xcode 26 has no UIView.reservedRegions. Keep the existing paths used
     # by Telegram on iOS before 27.1. No effect on the standard Xcode 27 job.
     for name in ("ReservedArea.swift", "WindowContent.swift"):

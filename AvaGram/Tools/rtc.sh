@@ -11,7 +11,7 @@ curl -fLsS --retry 4 --retry-all-errors --connect-timeout 30 \
   "https://github.com/livekit/webrtc-xcframework/releases/download/$version/$artifact.zip" -o "$work/sdk.zip"
 echo "$sha  $work/sdk.zip" | shasum -a 256 -c -
 slices=("$artifact/Info.plist" "$artifact/ios-arm64/*")
-if [[ ${1:-} == visual || ${1:-} == chat || ${1:-} == relay ]]; then slices+=("$artifact/ios-*-simulator/*"); fi
+if [[ ${1:-} == visual || ${1:-} == chat || ${1:-} == sync || ${1:-} == relay ]]; then slices+=("$artifact/ios-*-simulator/*"); fi
 unzip -qo "$work/sdk.zip" "${slices[@]}" -d "$work"
 test -f "$work/$artifact/ios-arm64/LiveKitWebRTC.framework/LiveKitWebRTC"
 test ! -e "$artifact" || mv "$artifact" "$work/prior.xcframework"

@@ -9,9 +9,9 @@ on:
         default: xcode-27
         required: true
       target:
-        description: Device template or on-device UI code in an isolated simulator
+        description: Device template, isolated chat recording, or Telegram state sync tests
         type: choice
-        options: [ipa, chat]
+        options: [ipa, chat, sync]
         required: true
       recipient:
         description: Base64 of a public X.509 recipient certificate for the device template. Never enter private keys.
@@ -65,7 +65,7 @@ jobs:
           echo "CMS=$tool" >> "$GITHUB_ENV"
       - name: Restore public compiler outputs
         id: object_cache
-        if: inputs.machine == 'xcode-27'
+        if: inputs.machine == 'xcode-27' && inputs.target != 'sync'
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -73,7 +73,7 @@ jobs:
           key: avagram-objects-v1-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}
       - name: Use a dedicated cache for the public placeholder configuration
         id: cache_dir
-        if: inputs.machine == 'xcode-27'
+        if: inputs.machine == 'xcode-27' && inputs.target != 'sync'
         continue-on-error: true
         env:
           CACHE_HIT: ${{ steps.object_cache.outputs.cache-hit }}
