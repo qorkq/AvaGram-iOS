@@ -45,6 +45,31 @@ patch("AppDelegate.swift", anchor, anchor + """
                                     }
                                     return ids
                                 }) {
+                                    if CommandLine.arguments.contains("--ava-round-qa") {
+                                        AvaSimulatorChat.mark("round-before")
+                                        AvaSimulatorChat.waitForCapture("round-before") {
+                                            AvaSimulatorChat.deleteRound(account: account, archive: archive)
+                                            func inspectRound(_ remaining: Int) {
+                                                var found = false
+                                                for chat in self.chatsOnScreen() where chat.chatLocation.peerId == AvaSimulatorChat.partner {
+                                                    chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
+                                                        if let message = item.item?.message, AvaSimulatorChat.isProjectedRound(message) {
+                                                            found = true
+                                                        }
+                                                    }
+                                                }
+                                                if found {
+                                                    AvaSimulatorChat.mark("round-after")
+                                                } else if remaining > 0 {
+                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { inspectRound(remaining - 1) }
+                                                } else {
+                                                    AvaSimulatorChat.mark("timeout-round-projection")
+                                                }
+                                            }
+                                            inspectRound(160)
+                                        }
+                                        return
+                                    }
                                     AvaSimulatorChat.mark("before")
                                     AvaSimulatorChat.waitForCapture("before") {
                                         AvaSimulatorChat.deleteAndVerify(account: account, archive: archive)
@@ -103,7 +128,8 @@ patch("ChatHistoryListNode.swift", anchor, anchor + """
                 if chatLocation.peerId == AvaSimulatorChat.partner {
                     let count = String(filteredEntries.count)
                     let deleted = String(avaDeletedMessages.count)
-                    AvaSimulatorChat.mark("projected-" + count + "-" + deleted)
+                    let prefix = CommandLine.arguments.contains("--ava-round-qa") ? "round-projected-" : "projected-"
+                    AvaSimulatorChat.mark(prefix + count + "-" + deleted)
                 }""")
 
 # Inspect the actual operation before its background worker can consume it.
@@ -364,16 +390,66 @@ extension AppDelegate {
                             }
                         }
                     } else {
-                        var photo: EngineRawMessage?
-                        chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
-                            if let message = item.item?.message, message.avaDeleted?.record?.key.number == 5 { photo = message }
-                        }
-                        if let photo, chat.controllerInteraction?.openMessage(photo, .init(mode: .default)) == true {
-                            AvaSimulatorChat.mark("gallery")
-                        }
+                        self.avaCheckExtras(chat)
                     }
                 }
             }
+        }
+    }
+    private func avaCheckExtras(_ chat: ChatControllerImpl) {
+        var target: EngineRawMessage?
+        chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
+            guard let message = item.item?.message, let number = message.avaDeleted?.record?.key.number else { return }
+            if number == 2 || (number == 5 && target == nil) { target = message }
+        }
+        guard let target, let marker = target.avaDeleted else {
+            AvaSimulatorChat.mark("timeout-quote-target")
+            return
+        }
+        chat.avaDeletedMenu(marker, message: target, at: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            var top = chat.viewIfLoaded?.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            if let alert = top as? UIAlertController, alert.actions.contains(where: { $0.title == "Ответить с цитатой" }) {
+                AvaSimulatorChat.mark("quote-verified")
+            }
+            AvaSimulatorChat.mark("quote")
+            AvaSimulatorChat.waitForCapture("quote") {
+                (top as? UIAlertController)?.dismiss(animated: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { self.avaOpenExtras(chat, index: 0) }
+            }
+        }
+    }
+
+    private func avaOpenExtras(_ chat: ChatControllerImpl, index: Int) {
+        let pages = ["root", "messages", "mediaStories"]
+        guard index < pages.count else {
+            self.avaCheckGallery(chat)
+            return
+        }
+        let phase = "extras-" + pages[index]
+        let controller = ghostBaseSettingsController(context: chat.context, initialPage: pages[index])
+        chat.navigationController?.pushViewController(controller, animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            guard controller.viewIfLoaded?.window != nil else {
+                AvaSimulatorChat.mark("timeout-" + phase)
+                return
+            }
+            AvaSimulatorChat.mark(phase)
+            AvaSimulatorChat.waitForCapture(phase) {
+                _ = chat.navigationController?.popToViewController(chat, animated: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { self.avaOpenExtras(chat, index: index + 1) }
+            }
+        }
+    }
+
+    private func avaCheckGallery(_ chat: ChatControllerImpl) {
+        var photo: EngineRawMessage?
+        chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
+            if let message = item.item?.message, message.avaDeleted?.record?.key.number == 5 { photo = message }
+        }
+        if let photo, chat.controllerInteraction?.openMessage(photo, .init(mode: .default)) == true {
+            AvaSimulatorChat.mark("gallery")
         }
     }
 }

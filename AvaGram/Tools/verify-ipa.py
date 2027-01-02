@@ -31,7 +31,7 @@ with zipfile.ZipFile(src) as z, tempfile.TemporaryDirectory() as work:
             strings = plistlib.loads(subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", "--", "-"], input=raw))
         assert strings.get("CFBundleDisplayName", "AvaGram") == "AvaGram", name
     print("Verified the Home Screen name for", len(localized), "localizations")
-    assert not any(f.startswith(root + "PlugIns/") or f.endswith(("/Voice.ogg", "/Apollo17.jpg")) for f in files)
+    assert not any(f.startswith(root + "PlugIns/") or f.endswith(("/Voice.ogg", "/Apollo17.jpg", "/RoundLayout.mp4")) for f in files)
     assert {"audio", "voip"}.issubset(info["UIBackgroundModes"])
     assert "avagram" in {scheme for group in info["CFBundleURLTypes"] for scheme in group["CFBundleURLSchemes"]}
     for key in ("NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSFaceIDUsageDescription", "NSPhotoLibraryAddUsageDescription"):

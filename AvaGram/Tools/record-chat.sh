@@ -18,7 +18,7 @@ app="$work/Payload/Telegram.app"
 bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
 test -x "$app/Telegram"
 xcrun vtool -show-build "$app/Telegram" | grep -i simulator
-cp AvaGram/Tests/Fixtures/{Apollo17.jpg,Voice.ogg} "$app/"
+cp AvaGram/Tests/Fixtures/{Apollo17.jpg,Voice.ogg,RoundLayout.mp4} "$app/"
 codesign --force --sign - "$app"
 # Xcode 27 ships model-specific runtimes. Choose a pair already known to be compatible.
 xcrun simctl list devices available -j > "$work/devices.json"
@@ -61,6 +61,7 @@ wait_for_qa_phase() {
     sleep 0.25
   done
   echo "Timed out waiting for $phase"
+  touch "$data/Documents/qa-timeout-$phase"
   return 1
 }
 capture_qa_phase() {
@@ -97,7 +98,34 @@ if wait_for_qa_phase before && capture_qa_phase before && wait_for_qa_phase afte
   fi
   if wait_for_qa_phase unlinked; then capture_qa_phase unlinked; fi
   if wait_for_qa_phase unpaired; then capture_qa_phase unpaired; fi
-  if wait_for_qa_phase gallery; then sleep 3; capture_qa_phase gallery; fi
+  for phase in quote extras-root extras-messages extras-mediaStories; do
+    if ! wait_for_qa_phase "$phase"; then break; fi
+    xcrun simctl ui "$device" appearance dark
+    sleep 2
+    xcrun simctl io "$device" screenshot "$output/$phase-dark.png"
+    xcrun simctl ui "$device" appearance light
+    sleep 2
+    capture_qa_phase "$phase"
+  done
+  if wait_for_qa_phase gallery; then
+    sleep 3
+    capture_qa_phase gallery
+    # A second launch creates its own isolated account and clean Postbox. The
+    # first launch's QA acknowledgements are in the app's Documents folder.
+    xcrun simctl terminate "$device" "$bundle"
+    xcrun simctl launch "$device" "$bundle" --ui-test --ava-round-qa -AppleLanguages '(ru)' -AppleLocale ru_RU
+    if wait_for_qa_phase round-before; then
+      sleep 9
+      capture_qa_phase round-before
+      if wait_for_qa_phase round-after; then
+        sleep 9
+        capture_qa_phase round-after
+        xcrun simctl ui "$device" appearance dark
+        sleep 9
+        capture_qa_phase round-after-dark
+      fi
+    fi
+  fi
 else
   xcrun simctl io "$device" screenshot "$output/timeout.png"
 fi
@@ -107,10 +135,10 @@ record=
 find "$data/Documents" -maxdepth 1 -name 'qa-*' -exec basename {} \; | sort > "$output/phases.log"
 cat "$output/phases.log"
 failed=0
-for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified quick-action quick-verified invalid-incoming-rejected incoming-verified decline-verified quick-removed paired unpaired; do
+for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified quick-action quick-verified invalid-incoming-rejected incoming-verified decline-verified quick-removed paired unpaired quote-verified extras-root extras-messages extras-mediaStories round-before round-deleted round-after; do
   if ! test -f "$data/Documents/qa-$phase"; then echo "Missing $phase"; failed=1; fi
 done
-if grep -Eq '^qa-(projected-3-0|capture-timeout-.*)$' "$output/phases.log"; then failed=1; fi
+if grep -Eq '^qa-(projected-3-0|capture-timeout-.*|timeout-.*)$' "$output/phases.log"; then failed=1; fi
 if test "$failed" -ne 0 || ! grep -Eq '^qa-visible-[34]$' "$output/phases.log" || ! test -f "$data/Documents/qa-verified" || \
    ! test -f "$data/Documents/qa-photo-verified" || ! test -f "$data/Documents/qa-emoji-verified" || ! test -f "$data/Documents/qa-communities-verified" || ! test -f "$data/Documents/qa-opacity-verified" || \
    ! test -f "$data/Documents/qa-voice-playing" || ! test -f "$data/Documents/qa-gallery"; then
@@ -133,5 +161,8 @@ PY
   echo "Check the full chat, archived media playback and gallery phases in phases.log."
   exit 1
 fi
-test -s "$output/preview.mp4" && test -s "$output/before.png" && test -s "$output/after.png"
-echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice, document, AvaCall pairing and outgoing ringback"
+test -s "$output/preview.mp4"
+for shot in before after quote extras-root extras-messages extras-mediaStories round-before round-after round-after-dark; do
+  test -s "$output/$shot.png"
+done
+echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice, document, AvaCall pairing and outgoing ringback, quote menu, extras settings and archived video timeline"

@@ -109,6 +109,55 @@ public enum AvaSimulatorChat {
         return MessageId(peerId: partner, namespace: Namespaces.Message.Cloud, id: number)
     }
 
+    // The test movie contains two moving colour grids in separate rectangles.
+    // It has no microphone or camera content. Its video clock is 600 ticks/s.
+    private static let roundTimeline: TelegramMediaVideoDisplayMetadata = {
+        typealias Layout = TelegramMediaVideoDisplayMetadata
+        let main = Layout.Rect(x: 480, y: 480, w: 4800, h: 4800)
+        let secondary = Layout.Rect(x: 5987, y: 227, w: 2267, h: 2267)
+        return Layout(events: [
+            .init(pts: 0, isInstant: true, data: .trackMap(primary: main, secondary: secondary)),
+            .init(pts: 0, isInstant: true, data: .layout(swapped: false, pip: true)),
+            .init(pts: 0, isInstant: true, data: .shape(.heart)),
+            .init(pts: 0, isInstant: true, data: .pipCorner(left: false, bottom: false)),
+            .init(pts: 1200, isInstant: false, data: .shape(.hexagon)),
+            .init(pts: 1800, isInstant: false, data: .pipCorner(left: true, bottom: true)),
+            .init(pts: 2400, isInstant: false, data: .shape(.squircle)),
+            .init(pts: 3300, isInstant: false, data: .layout(swapped: true, pip: true)),
+            .init(pts: 3750, isInstant: false, data: .shape(.circle))
+        ])
+    }()
+
+    public static func deleteRound(account: Account, archive: AvaArchive, attempts: Int = 75) {
+        let id = messageId(5)
+        archive.record(for: id) { row in
+            guard let item = row?.latest.attachments.first, item.isStored, item.roundLayout?.displayMetadata == roundTimeline else {
+                if attempts == 0 { mark("timeout-round-file"); return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    deleteRound(account: account, archive: archive, attempts: attempts - 1)
+                }
+                return
+            }
+            let _ = (account.postbox.transaction { tx -> Void in
+                tx.deleteMessages([id], forEachMedia: nil)
+                precondition(!tx.messageExists(id: id))
+            } |> deliverOnMainQueue).start(next: { _ in
+                mark("round-deleted")
+            })
+        }
+    }
+
+    public static func isProjectedRound(_ message: Message) -> Bool {
+        guard message.avaDeleted?.record?.key.number == 5,
+              let file = message.media.first as? TelegramMediaFile, file.isInstantVideo else { return false }
+        for attribute in file.attributes {
+            if case let .Video(seconds, size, _, _, _, _, metadata) = attribute {
+                return seconds == 8.0 && size.width == 848 && size.height == 848 && metadata == roundTimeline
+            }
+        }
+        return false
+    }
+
     public static func populate(_ account: Account) -> Signal<Void, NoError> {
         precondition(account.peerId == me && account.basePath.contains("/telegram-ui-tests-data/"))
         mark("populate")
@@ -153,9 +202,9 @@ public enum AvaSimulatorChat {
         func message(_ number: Int32, _ incoming: Bool, _ text: String, _ media: [Media] = [], tags: MessageTags = []) -> StoreMessage {
             return StoreMessage(id: messageId(number), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil,
                                 timestamp: now - (8 - number) * 55, flags: incoming ? [.Incoming] : [], tags: tags, globalTags: [],
-                                localTags: [], forwardInfo: nil, authorId: incoming ? partner : me, text: text, attributes: number == 5 ? [starText] : [], media: media)
+                                localTags: [], forwardInfo: nil, authorId: incoming ? partner : me, text: text, attributes: text == caption ? [starText] : [], media: media)
         }
-        let messages: [StoreMessage] = [
+        var messages: [StoreMessage] = [
             message(2, true, "Да, давай встретимся у входа в шесть."),
             message(3, false, "Договорились!"),
             message(4, true, "", [voice], tags: .voiceOrInstantVideo),
@@ -163,6 +212,23 @@ public enum AvaSimulatorChat {
             message(6, false, "", [document]),
             message(7, true, "Билеты уже у меня ❤️")
         ]
+        if CommandLine.arguments.contains("--ava-round-qa") {
+            let data = try! Data(contentsOf: Bundle.main.url(forResource: "RoundLayout", withExtension: "mp4")!)
+            let resource = LocalFileMediaResource(fileId: 30006, size: Int64(data.count))
+            account.postbox.mediaBox.storeResourceData(resource.id, data: data, synchronous: true)
+            let video = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 405),
+                partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [],
+                immediateThumbnailData: nil, mimeType: "video/mp4", size: Int64(data.count), attributes: [
+                    .FileName(fileName: "round.mp4"),
+                    .Video(duration: 8.0, size: PixelDimensions(width: 848, height: 848), flags: [.instantRoundVideo],
+                           preloadSize: nil, coverTime: nil, videoCodec: nil, displayMetadata: roundTimeline)
+                ], alternativeRepresentations: [])
+            messages = [
+                message(4, false, "Как выглядят новые кружки?"),
+                message(5, true, "", [video], tags: .voiceOrInstantVideo),
+                message(6, true, "Можно менять форму и переключать камеры.")
+            ]
+        }
         return account.postbox.transaction { tx -> Void in
             tx.storeMediaIfNotPresent(media: starFile)
             let _ = tx.addMessages(messages, location: .UpperHistoryBlock)
