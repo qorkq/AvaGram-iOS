@@ -1,8 +1,8 @@
 # AvaGram for iPhone
 
-AvaGram is an independent client based on the [Telegram for iOS project](https://github.com/TelegramMessenger/Telegram-iOS/tree/4334a025cfdfcbf10ed5d98d5f07914797e7c19f). It is unaffiliated with Telegram.
+AvaGram is an independent client based on the [Telegram for iOS project](https://github.com/TelegramMessenger/Telegram-iOS/tree/99f0824af4da32e73a74baf66a0f438e5d11f9a0). It is unaffiliated with Telegram.
 
-This repository contains the changed client files, original artwork, build scripts and synthetic tests. `AvaGram/Tools/prepare.sh` reconstructs the source tree from the commit in `AvaGram/Tools/pin.txt`, its submodules and this overlay. Upstream files and dependencies retain their individual licenses. See the [upstream instructions](https://github.com/TelegramMessenger/Telegram-iOS/blob/4334a025cfdfcbf10ed5d98d5f07914797e7c19f/README.md).
+This repository contains the changed client files, original artwork, build scripts and synthetic tests. `AvaGram/Tools/prepare.sh` reconstructs the source tree from the commit in `AvaGram/Tools/pin.txt`, its submodules and this overlay. Upstream files and dependencies retain their individual licenses. See the [upstream instructions](https://github.com/TelegramMessenger/Telegram-iOS/blob/99f0824af4da32e73a74baf66a0f438e5d11f9a0/README.md).
 
 The archive runs on the device. It cannot recover messages it never received or files it never obtained. The optional calling service requires a separate deployment. This checkout has a reserved placeholder host. Obtain your own [application ID](https://core.telegram.org/api/obtaining_api_id) and review the [API terms](https://core.telegram.org/api/terms) before connecting to Telegram. Features that alter receipt, presence or disappearing-media behavior can violate those terms. Use synthetic data for testing.
 

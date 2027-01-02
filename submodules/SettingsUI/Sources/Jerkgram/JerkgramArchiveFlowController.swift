@@ -631,13 +631,7 @@ private func jerkgramProjectImportedSettingsToActiveDefaults(_ snapshot: Jerkgra
                 defaults.set(value, forKey: legacyKey)
                 JerkgramWave1Instrumentation.add("projectionWrites")
             }
-            if legacyKey == "GhostBase.GhostMode.ScheduledSend" {
-                let shared = UserDefaults(suiteName: "group.com.jerkgram.ios") ?? defaults
-                if shared.object(forKey: legacyKey) as? Bool != value {
-                    shared.set(value, forKey: legacyKey)
-                    JerkgramWave1Instrumentation.add("projectionWrites")
-                }
-            }
+
         }
     }
 }

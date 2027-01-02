@@ -138,27 +138,10 @@ func standaloneSendBatches(groupingKeys: [Int64?]) -> [Range<Int>] {
 
 
 private func ghostBaseV10SApplyStandaloneSchedule(
-    peerId: PeerId,
     attributes: inout [MessageAttribute]
 ) {
-    let standardDefaults = UserDefaults.standard
-    let sharedDefaults = UserDefaults(
-        suiteName: "group.com.jerkgram.ios"
-    )
-
-    let standardEnabled = (
-        standardDefaults.object(
-            forKey: "jerkgram.GhostMode.ScheduledSend"
-        ) as? Bool
-    ) ?? false
-
-    let sharedEnabled = (
-        sharedDefaults?.object(
-            forKey: "jerkgram.GhostMode.ScheduledSend"
-        ) as? Bool
-    ) ?? false
-
-    if !standardEnabled && !sharedEnabled {
+    // AvaGram's sideloaded client has no separate send extension.
+    guard UserDefaults.standard.bool(forKey: "jerkgram.GhostMode.ScheduledSend") else {
         return
     }
 
@@ -176,27 +159,6 @@ private func ghostBaseV10SApplyStandaloneSchedule(
             scheduleTime: scheduleTime,
             repeatPeriod: nil
         )
-    )
-
-    let counterKey =
-        "jerkgram.SH2.StandaloneScheduledIntercept.Count"
-
-    let nextCount = max(
-        standardDefaults.integer(forKey: counterKey),
-        sharedDefaults?.integer(forKey: counterKey) ?? 0
-    ) + 1
-
-    standardDefaults.set(nextCount, forKey: counterKey)
-    sharedDefaults?.set(nextCount, forKey: counterKey)
-
-    standardDefaults.set(
-        "\(peerId)",
-        forKey: "jerkgram.SH2.LastStandalonePeerId"
-    )
-
-    standardDefaults.set(
-        Int(scheduleTime),
-        forKey: "jerkgram.SH2.LastStandaloneScheduleTime"
     )
 }
 
@@ -219,7 +181,7 @@ public func standaloneSendEnqueueMessages(
     
     let signals: [Signal<MessageResult, PendingMessageUploadError>] = messages.map { message in
         var attributes: [MessageAttribute] = []
-        ghostBaseV10SApplyStandaloneSchedule(peerId: peerId, attributes: &attributes)
+        ghostBaseV10SApplyStandaloneSchedule(attributes: &attributes)
         var text: String = ""
         var media: [Media] = []
         
@@ -661,7 +623,7 @@ private func sendUploadedMessageContent(
                         flags |= 1 << 22
                     }
                     
-                    sendMessageRequest = network.request(Api.functions.messages.sendMedia(flags: flags, peer: inputPeer, replyTo: replyTo, media: inputMedia, message: text, randomId: uniqueId, replyMarkup: nil, entities: messageEntities, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars, suggestedPost: suggestedPost), tag: dependencyTag, diagnosticContext: botBridgeContext)
+                    sendMessageRequest = network.request(Api.functions.messages.sendMedia(flags: flags, peer: inputPeer, replyTo: replyTo, media: inputMedia, message: text, transcriptionTimestamps: nil, randomId: uniqueId, replyMarkup: nil, entities: messageEntities, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars, suggestedPost: suggestedPost), tag: dependencyTag, diagnosticContext: botBridgeContext)
                     |> map(NetworkRequestResult.result)
                 case let .forward(sourceInfo):
                     if topMsgId != nil {
@@ -1069,7 +1031,7 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                         flags |= 1 << 22
                     }
                 
-                    sendMessageRequest = account.network.request(Api.functions.messages.sendMedia(flags: flags, peer: inputPeer, replyTo: replyTo, media: inputMedia, message: text, randomId: uniqueId, replyMarkup: nil, entities: messageEntities, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars, suggestedPost: suggestedPost), diagnosticContext: botBridgeContext)
+                    sendMessageRequest = account.network.request(Api.functions.messages.sendMedia(flags: flags, peer: inputPeer, replyTo: replyTo, media: inputMedia, message: text, transcriptionTimestamps: nil, randomId: uniqueId, replyMarkup: nil, entities: messageEntities, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars, suggestedPost: suggestedPost), diagnosticContext: botBridgeContext)
                     |> mapError { _ -> StandaloneSendMessageError in
                         return .generic
                     }

@@ -386,7 +386,9 @@ public func logoutFromAccount(id: AccountRecordId, accountManager: AccountManage
     }
 }
 
-public func managedCleanupAccounts(networkArguments: NetworkInitializationArguments, accountManager: AccountManager<TelegramAccountManagerTypes>, rootPath: String, auxiliaryMethods: AccountAuxiliaryMethods, encryptionParameters: ValueBoxEncryptionParameters) -> Signal<Void, NoError> {
+/// `runsSimBindDiagnostics` (the main app only): a logged-out account's SIM-binding diagnostics go before its `auth.logOut`
+/// (`simBindLogOut`).
+public func managedCleanupAccounts(networkArguments: NetworkInitializationArguments, accountManager: AccountManager<TelegramAccountManagerTypes>, rootPath: String, auxiliaryMethods: AccountAuxiliaryMethods, encryptionParameters: ValueBoxEncryptionParameters, runsSimBindDiagnostics: Bool = false) -> Signal<Void, NoError> {
     let currentTemporarySessionId = accountManager.temporarySessionId
     return Signal { subscriber in
         let loggedOutAccounts = Atomic<[AccountRecordId: MetaDisposable]>(value: [:])
@@ -443,7 +445,7 @@ public func managedCleanupAccounts(networkArguments: NetworkInitializationArgume
                 let diagnosticTarget = BotBridgeDiagnosticRegistry.shared.target(namespace: accountManager, record: id.int64)
                 BotBridgeDiagnosticRegistry.shared.notify(target: diagnosticTarget, kind: .cleanupStart)
                 Logger.shared.log("managedCleanupAccounts", "cleanup \(id), current is \(String(describing: view.currentRecord?.id))")
-                disposable.set(cleanupAccount(networkArguments: networkArguments, accountManager: accountManager, id: id, encryptionParameters: encryptionParameters, attributes: attributes, rootPath: rootPath, auxiliaryMethods: auxiliaryMethods).start(completed: {
+                disposable.set(cleanupAccount(networkArguments: networkArguments, accountManager: accountManager, id: id, encryptionParameters: encryptionParameters, attributes: attributes, rootPath: rootPath, auxiliaryMethods: auxiliaryMethods, runsSimBindDiagnostics: runsSimBindDiagnostics).start(completed: {
                     BotBridgeDiagnosticRegistry.shared.notify(target: diagnosticTarget, kind: .cleanupResult)
                 }))
             }
@@ -500,7 +502,7 @@ func removeUnusedAccountDirectories(accountManager: AccountManager<TelegramAccou
 
 public typealias AccountManagerPreferencesEntry = PreferencesEntry
 
-private func cleanupAccount(networkArguments: NetworkInitializationArguments, accountManager: AccountManager<TelegramAccountManagerTypes>, id: AccountRecordId, encryptionParameters: ValueBoxEncryptionParameters, attributes: [TelegramAccountManagerTypes.Attribute], rootPath: String, auxiliaryMethods: AccountAuxiliaryMethods) -> Signal<Void, NoError> {
+private func cleanupAccount(networkArguments: NetworkInitializationArguments, accountManager: AccountManager<TelegramAccountManagerTypes>, id: AccountRecordId, encryptionParameters: ValueBoxEncryptionParameters, attributes: [TelegramAccountManagerTypes.Attribute], rootPath: String, auxiliaryMethods: AccountAuxiliaryMethods, runsSimBindDiagnostics: Bool) -> Signal<Void, NoError> {
     let beginWithTestingEnvironment = attributes.contains(where: { attribute in
         if case let .environment(accountEnvironment) = attribute, case .test = accountEnvironment.environment {
             return true
@@ -524,11 +526,7 @@ private func cleanupAccount(networkArguments: NetworkInitializationArguments, ac
                 return .complete()
             case let .authorized(account):
                 account.shouldBeServiceTaskMaster.set(.single(.always))
-                return account.network.request(Api.functions.auth.logOut())
-                |> map(Optional.init)
-                |> `catch` { _ -> Signal<Api.auth.LoggedOut?, NoError> in
-                    return .single(nil)
-                }
+                return simBindLogOut(postbox: account.postbox, network: account.network, runsSimBindDiagnostics: runsSimBindDiagnostics)
                 |> mapToSignal { result -> Signal<Void, NoError> in
                     switch result {
                     case let .loggedOut(loggedOutData):

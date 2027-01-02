@@ -526,6 +526,7 @@ public final class AvaArchive: AvaArchiveAccess {
             var artist: String?
             var title: String?
             var stickerEmoji: String?
+        var roundLayout: AvaRoundVideoLayout?
             if let image = media as? TelegramMediaImage, let best = image.representations.first(where: { $0.resource.id == displayedImage }) ?? image.representations.max(by: {
                 Int64($0.dimensions.width) * Int64($0.dimensions.height) < Int64($1.dimensions.width) * Int64($1.dimensions.height)
             }) {
@@ -550,9 +551,12 @@ public final class AvaArchive: AvaArchiveAccess {
                         artist = performer
                         title = name
                         waveform = samples
-                    case let .Video(seconds, size, _, _, _, _) where seconds.isFinite:
+                    case let .Video(seconds, size, flags, _, _, _, displayMetadata) where seconds.isFinite:
                         dimensions = size
                         duration = Int(min(604800, max(0, seconds.rounded())))
+                        if flags.contains(.instantRoundVideo), let displayMetadata {
+                            roundLayout = AvaRoundVideoLayout(seconds: seconds, metadata: displayMetadata)
+                        }
                     case let .ImageSize(size): dimensions = size
                     case let .Sticker(emoji, _, _): stickerEmoji = emoji
                     default: break
@@ -572,7 +576,7 @@ public final class AvaArchive: AvaArchiveAccess {
             let item = AvaAttachment(resource: resource.id.stringRepresentation, name: name, kind: kind, duration: duration,
                                      mimeType: mimeType, width: dimensions?.width, height: dimensions?.height, waveform: waveform,
                                      artist: artist, title: title, stickerEmoji: stickerEmoji, tinyPreview: tinyPreview,
-                                     localId: Int64.random(in: 1 ... Int64.max))
+                                 localId: Int64.random(in: 1 ... Int64.max), roundLayout: roundLayout)
             return Job(id: id, peer: message.id.peerId, reference: reference, contentType: type, item: item, length: length,
                        source: chatKind(message.id.peerId, peer: message.peers[message.id.peerId]), sentAt: message.timestamp)
         }

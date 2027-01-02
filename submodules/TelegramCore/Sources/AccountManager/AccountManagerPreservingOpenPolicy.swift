@@ -23,13 +23,13 @@ enum AccountManagerPreservingOpenPolicy {
         return true
     }
 
-    static func readAtomicState<State: Decodable>(_ type: State.Type, url: URL) throws -> AtomicRead<State> {
+    static func readAtomicState<State: Decodable>(_ type: State.Type, url: URL, decoder: JSONDecoder = JSONDecoder()) throws -> AtomicRead<State> {
         // A genuinely absent path is different from a dangling alias or
         // a file that disappeared during a read. Only the former admits
         // legacy reconstruction.
         guard try self.itemExists(url, expectedType: .typeRegular) else { return .missing }
         let bytes = try Data(contentsOf: url)
-        return .available(try JSONDecoder().decode(type, from: bytes))
+        return .available(try decoder.decode(type, from: bytes))
     }
 
     private static func itemExists(_ url: URL, expectedType: FileAttributeType) throws -> Bool {

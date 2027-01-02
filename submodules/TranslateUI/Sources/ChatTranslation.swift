@@ -1,5 +1,4 @@
 import Foundation
-import NaturalLanguage
 import SwiftSignalKit
 import TelegramCore
 import AccountContext
@@ -227,7 +226,8 @@ public func updateChatTranslationStateInteractively(engine: TelegramEngine, peer
                 return updateChatTranslationState(engine: engine, peerId: peerId, threadId: threadId, state: updated)
             }
         } else {
-            return .never()
+            // Nothing stored, nothing to change: done. `.never()` left every such bar action's subscription open.
+            return .complete()
         }
     }
 }
@@ -420,58 +420,35 @@ private func chatTranslationLocationState(context: AccountContext, peerId: Engin
                             if loggingEnabled {
                                 Logger.shared.log("ChatTranslation", "Start language recognizing for \(peerId)")
                             }
-                            var fromLangs: [String: Int] = [:]
-                            var count = 0
+                            // Every incoming message counts, each by its letters, until 16 are long enough to tell on their
+                            // own; short ones decide only a chat with nothing longer (`aggregatedTranslationLanguage`).
+                            let supported = Set(supportedTranslationLanguages)
+                            var samples: [TranslationLanguageHypotheses] = []
+                            var reliableCount = 0
                             for message in messages {
-                                if message.effectivelyIncoming(context.account.peerId), message.text.count >= 10 {
-                                    if let summaryAttribute = message.attributes.first(where: { $0 is SummarizationMessageAttribute }) as? SummarizationMessageAttribute, !summaryAttribute.fromLang.isEmpty {
-                                        let fromLang = normalizeTranslationLanguage(summaryAttribute.fromLang)
-                                        if supportedTranslationLanguages.contains(fromLang) {
-                                            fromLangs[fromLang] = (fromLangs[fromLang] ?? 0) + message.text.count
-                                            count += 1
-                                        }
-                                    } else {
-                                        // Mask against the original UTF-16 sample, including overlaps.
-                                        let entities = (message.textEntitiesAttribute?.entities ?? []).filter { entity in
-                                            switch entity.type {
-                                            case .Pre, .Code, .Url, .Email, .Mention, .Hashtag, .BotCommand: return true
-                                            default: return false
-                                            }
-                                        }.sorted { $0.range.lowerBound > $1.range.lowerBound }
-                                        let text = jerkgramTranslationRecognitionSample(message.text, maskedRanges: entities.map(\.range))
-                                        guard text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 10 else { continue }
-                                        let languageRecognizer = NLLanguageRecognizer()
-                                        languageRecognizer.processString(text)
-                                        let hypotheses = languageRecognizer.languageHypotheses(withMaximum: 4)
-                                        languageRecognizer.reset()
-                                        
-                                        let filteredLanguages = hypotheses.filter { supportedTranslationLanguages.contains(normalizeTranslationLanguage($0.key.rawValue)) }.sorted(by: { $0.value > $1.value })
-                                        if let language = filteredLanguages.first {
-                                            let fromLang = normalizeTranslationLanguage(language.key.rawValue)
-                                            if loggingEnabled && !["en", "ru"].contains(fromLang) && !dontTranslateLanguages.contains(fromLang) {
-                                                Logger.shared.log("ChatTranslation", "Recognized as: \(fromLang), other hypotheses: \(hypotheses.map { $0.key.rawValue }.joined(separator: ",")) ")
-                                            }
-                                            fromLangs[fromLang] = (fromLangs[fromLang] ?? 0) + message.text.count
-                                            count += 1
-                                        }
-                                    }
+                                guard message.effectivelyIncoming(context.account.peerId), !message.text.isEmpty else {
+                                    continue
                                 }
-                                if count >= 16 {
-                                    break
-                                }
-                            }
-                                                        
-                            var mostFrequent: (String, Int)?
-                            for (lang, count) in fromLangs {
-                                if let current = mostFrequent {
-                                    if count > current.1 {
-                                        mostFrequent = (lang, count)
-                                    }
+                                let sample: TranslationLanguageHypotheses
+                                if let summaryAttribute = message.attributes.first(where: { $0 is SummarizationMessageAttribute }) as? SummarizationMessageAttribute, !summaryAttribute.fromLang.isEmpty {
+                                    sample = TranslationLanguageHypotheses(probabilities: [normalizeTranslationLanguage(summaryAttribute.fromLang): 1.0], letterCount: message.text.count)
                                 } else {
-                                    mostFrequent = (lang, count)
+                                    sample = translationLanguageHypotheses(text: message.text, removing: translationLanguageIgnoredRanges(message.textEntitiesAttribute?.entities))
+                                    if loggingEnabled, let best = sample.best(among: supported), !["en", "ru"].contains(best.code) && !dontTranslateLanguages.contains(best.code) {
+                                        Logger.shared.log("ChatTranslation", "\(message.text.prefix(256))")
+                                        Logger.shared.log("ChatTranslation", "Recognized as: \(best.code), letters: \(sample.letterCount), hypotheses: \(sample.probabilities.sorted(by: { $0.value > $1.value }).map { "\($0.key):\(String(format: "%.2f", $0.value))" }.joined(separator: ","))")
+                                    }
+                                }
+                                samples.append(sample)
+                                if sample.isReliable {
+                                    reliableCount += 1
+                                    if reliableCount >= 16 {
+                                        break
+                                    }
                                 }
                             }
-                            let fromLang = mostFrequent?.0 ?? ""
+                            
+                            let fromLang = aggregatedTranslationLanguage(samples, supported: supported, userLanguages: dontTranslateLanguages) ?? ""
                             guard !fromLang.isEmpty else { return nil }
                             if loggingEnabled {
                                 Logger.shared.log("ChatTranslation", "Ended with: \(fromLang)")

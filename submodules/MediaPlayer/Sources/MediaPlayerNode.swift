@@ -136,9 +136,63 @@ public final class MediaPlayerNode: ASDisplayNode {
         }
     }
     
+    /// Where the poll path puts frames: the display layer, or the frame output in its place.
+    private enum VideoSink {
+        case layer(AVSampleBufferDisplayLayer)
+        case output(MediaPlayerFrameOutput)
+
+        var isReadyForMoreMediaData: Bool {
+            switch self {
+            case let .layer(layer):
+                return layer.isReadyForMoreMediaData
+            case let .output(output):
+                return output.isReadyForMoreMediaData
+            }
+        }
+
+        func enqueue(_ sampleBuffer: CMSampleBuffer) {
+            switch self {
+            case let .layer(layer):
+                layer.enqueue(sampleBuffer)
+            case let .output(output):
+                output.enqueue(sampleBuffer)
+            }
+        }
+
+        func flush() {
+            switch self {
+            case let .layer(layer):
+                layer.flush()
+            case let .output(output):
+                output.flush()
+            }
+        }
+    }
+
+    private var videoSink: VideoSink? {
+        if let frameOutput = self.frameOutput {
+            return .output(frameOutput)
+        } else if let videoLayer = self.videoLayer {
+            return .layer(videoLayer)
+        } else {
+            return nil
+        }
+    }
+
     private func updateState() {
         if let (timebase, requestFrames, rotationAngle, aspect) = self.state {
-            if let videoLayer = self.videoLayer {
+            if let frameOutput = self.frameOutput {
+                // The owner draws the frames (and turns them): the output only needs the clock.
+                if frameOutput.timebase !== timebase {
+                    frameOutput.flush()
+                    frameOutput.setTimebase(timebase)
+                }
+                if self.videoInHierarchy || self.canPlaybackWithoutHierarchy {
+                    if requestFrames {
+                        self.startPolling()
+                    }
+                }
+            } else if let videoLayer = self.videoLayer {
                 videoQueue.async {
                     if videoLayer.controlTimebase !== timebase || videoLayer.status == .failed {
                         videoLayer.flush()
@@ -257,8 +311,8 @@ public final class MediaPlayerNode: ASDisplayNode {
                     switch status {
                         case let .delay(delay):
                             strongSelf.timer = SwiftSignalKit.Timer( timeout: delay, repeat: true, completion: {
-                                if let strongSelf = self, let videoLayer = strongSelf.videoLayer, let (_, requestFrames, _, _) = strongSelf.state, requestFrames, (strongSelf.videoInHierarchy || strongSelf.canPlaybackWithoutHierarchy) {
-                                    if videoLayer.isReadyForMoreMediaData {
+                                if let strongSelf = self, let videoSink = strongSelf.videoSink, let (_, requestFrames, _, _) = strongSelf.state, requestFrames, (strongSelf.videoInHierarchy || strongSelf.canPlaybackWithoutHierarchy) {
+                                    if videoSink.isReadyForMoreMediaData {
                                         strongSelf.timer?.invalidate()
                                         strongSelf.timer = nil
                                         strongSelf.startPolling()
@@ -285,10 +339,10 @@ public final class MediaPlayerNode: ASDisplayNode {
         guard let (takeFrameQueue, takeFrame) = node.takeFrameAndQueue else {
             return
         }
-        guard let videoLayer = node.videoLayer else {
+        guard let videoSink = node.videoSink else {
             return
         }
-        if !videoLayer.isReadyForMoreMediaData {
+        if !videoSink.isReadyForMoreMediaData {
             completion(.delay(max(1.0 / 30.0, state.maxTakenTime - layerTime)))
             return
         }
@@ -301,10 +355,10 @@ public final class MediaPlayerNode: ASDisplayNode {
             case let .restoreState(frames, atTime, soft):
                 if !soft {
                     Queue.mainQueue().async {
-                        guard let strongSelf = node, let videoLayer = strongSelf.videoLayer else {
+                        guard let strongSelf = node, let videoSink = strongSelf.videoSink else {
                             return
                         }
-                        videoLayer.flush()
+                        videoSink.flush()
                         for secondaryLayer in strongSelf.currentSecondaryVideoLayers {
                             secondaryLayer.flush()
                         }
@@ -329,10 +383,10 @@ public final class MediaPlayerNode: ASDisplayNode {
                         }
                     }
                     Queue.mainQueue().async {
-                        guard let strongSelf = node, let videoLayer = strongSelf.videoLayer else {
+                        guard let strongSelf = node, let videoSink = strongSelf.videoSink else {
                             return
                         }
-                        videoLayer.enqueue(frame.sampleBuffer)
+                        videoSink.enqueue(frame.sampleBuffer)
                         MediaPlayerNode.enqueueSecondaryCopies(frame.sampleBuffer, layers: strongSelf.currentSecondaryVideoLayers)
                         if #available(iOS 17.4, *) {
                         } else {
@@ -354,10 +408,10 @@ public final class MediaPlayerNode: ASDisplayNode {
                 let frameTime = CMTimeGetSeconds(frame.position)
                 if frame.resetDecoder {
                     Queue.mainQueue().async {
-                        guard let strongSelf = node, let videoLayer = strongSelf.videoLayer else {
+                        guard let strongSelf = node, let videoSink = strongSelf.videoSink else {
                             return
                         }
-                        videoLayer.flush()
+                        videoSink.flush()
                         for secondaryLayer in strongSelf.currentSecondaryVideoLayers {
                             secondaryLayer.flush()
                         }
@@ -374,10 +428,10 @@ public final class MediaPlayerNode: ASDisplayNode {
                 } else {
                     state.maxTakenTime = frameTime
                     Queue.mainQueue().async {
-                        guard let strongSelf = node, let videoLayer = strongSelf.videoLayer else {
+                        guard let strongSelf = node, let videoSink = strongSelf.videoSink else {
                             return
                         }
-                        videoLayer.enqueue(frame.sampleBuffer)
+                        videoSink.enqueue(frame.sampleBuffer)
                         MediaPlayerNode.enqueueSecondaryCopies(frame.sampleBuffer, layers: strongSelf.currentSecondaryVideoLayers)
                         if !strongSelf.didNotifyVideoLayerReadyForDisplay {
                             strongSelf.didNotifyVideoLayerReadyForDisplay = true
@@ -412,7 +466,7 @@ public final class MediaPlayerNode: ASDisplayNode {
     }
     
     private static func poll(node: MediaPlayerNode, completion: @escaping (PollStatus) -> Void) {
-        if let _ = node.videoLayer, let (timebase, _, _, _) = node.state {
+        if let _ = node.videoSink, let (timebase, _, _, _) = node.state {
             let layerTime = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
             
             let loopImpl: (PollState) -> Void = { [weak node] state in
@@ -443,7 +497,11 @@ public final class MediaPlayerNode: ASDisplayNode {
         }
     }
     
-    public init(backgroundThread: Bool = false, captureProtected: Bool = false) {
+    /// Non-nil: the players feed this output instead of a display layer, and `videoLayer` stays nil.
+    public let frameOutput: MediaPlayerFrameOutput?
+
+    public init(backgroundThread: Bool = false, captureProtected: Bool = false, frameOutput: MediaPlayerFrameOutput? = nil) {
+        self.frameOutput = frameOutput
         self.captureProtected = captureProtected
         self.videoNode = MediaPlayerNodeDisplayNode()
         
@@ -467,7 +525,21 @@ public final class MediaPlayerNode: ASDisplayNode {
             }
         }
         self.addSubnode(self.videoNode)
-        
+
+        if let frameOutput {
+            // No display layer: the owner draws the output's frames. The first decoded frame counts as sent.
+            frameOutput.onFirstFrame = { [weak self] in
+                guard let self else {
+                    return
+                }
+                if !self.didNotifyVideoLayerReadyForDisplay {
+                    self.didNotifyVideoLayerReadyForDisplay = true
+                    self.hasSentFramesToDisplay?()
+                }
+            }
+            return
+        }
+
         self.videoQueue.async { [weak self] in
             let videoLayer = MediaPlayerNodeLayer()
             videoLayer.videoGravity = .resize
@@ -558,7 +630,7 @@ public final class MediaPlayerNode: ASDisplayNode {
     }
     
     public func reset() {
-        self.videoLayer?.flush()
+        self.videoSink?.flush()
         for layer in self.secondaryVideoLayers.values {
             layer.flush()
         }

@@ -584,11 +584,11 @@ public enum JerkgramRetentionRuntime {
         if let scoped = userDefaults.object(forKey: key) as? Bool {
             return scoped
         }
-        // One-time compatibility migration is immediately written under the
-        // concrete account id. Subsequent accounts and imports never share it.
-        let migrated = (userDefaults.object(forKey: legacyToggleKey) as? Bool) ?? false
-        userDefaults.set(migrated, forKey: key)
-        return migrated
+        // A running app projects the foreground account's settings into
+        // global defaults. Background replay must never copy those choices
+        // to an account that has not been activated. The settings controller
+        // performs migration once for the owning account.
+        return false
     }
 
     private static func accountKey(_ accountPeerId: Int64) -> String {

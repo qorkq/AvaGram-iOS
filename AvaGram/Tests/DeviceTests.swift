@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 private enum TestError: Error { case expectedFailure(String) }
-private func rejects(_ label: String, _ evaluate: () throws -> Void) throws {
+func rejects(_ label: String, _ evaluate: () throws -> Void) throws {
     do { try evaluate() } catch { return }
     throw TestError.expectedFailure(label)
 }
@@ -10,7 +10,9 @@ private func rejects(_ label: String, _ evaluate: () throws -> Void) throws {
 @main
 struct DeviceTests {
     static func main() throws {
+        try extras()
         try archive()
+        try archivedRoundVideo()
         try archiveDeliveryOrder()
         try timeline()
         try chatScopesAndEdits()
@@ -314,6 +316,44 @@ struct DeviceTests {
         try vault.capture(row, keepRevisions: false)
         precondition(vault.record(key)?.versions.count == 1 && vault.record(key)?.latest.text == "Новая" && vault.mediaBytes == 0)
         print("PASS • migrated 80006, eight formats, Wi-Fi/cellular, limits, precedence, exclusions, revision cleanup and privacy")
+    }
+
+    static func archivedRoundVideo() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        var vault = try AvaVault(directory: root, secret: secret)
+        let id = AvaMessageKey(peer: 21, namespace: 0, number: 33)
+        let legacy = Data(#"{"resource":"round-1","name":"video.mp4","kind":"Кружок","duration":4,"localId":17}"#.utf8)
+        let plain = try JSONDecoder().decode(AvaAttachment.self, from: legacy)
+        precondition(plain.roundLayout == nil)
+        let layout = AvaRoundVideoLayout(seconds: 4.4375, timeline: Data("test timeline".utf8))
+        func row(_ metadata: AvaRoundVideoLayout?, edit: Int32 = 0) -> AvaRecord {
+            var file = plain
+            file.roundLayout = metadata
+            if metadata != nil { file.width = 848; file.height = 848; file.localId = 99 }
+            let revision = AvaRevision(text: edit == 0 ? "" : "новая подпись", editedAt: edit, attachments: [file])
+            return AvaRecord(key: id, chat: "Группа", sender: "Юлия", sentAt: 123, group: nil,
+                             viewOnce: false, versions: [revision], capturedAt: Date())
+        }
+        try vault.capture(row(nil))
+        try vault.importMedia(id, resource: plain.resource, length: 64) { _, n in Data(repeating: 3, count: n) }
+        try vault.capture(row(layout))
+        try vault.capture(row(nil))
+        let enriched = vault.record(id)
+        precondition(enriched?.versions.count == 1 && enriched?.latest.attachments.first?.localId == 17)
+        precondition(enriched?.latest.attachments.first?.width == 848 && enriched?.latest.attachments.first?.bytes == 64)
+        try vault.capture(row(nil, edit: 1))
+        try vault.removed(id)
+        vault = try AvaVault(directory: root, secret: secret)
+        let restored = vault.record(id)
+        precondition(restored?.removedAt != nil && restored?.versions.count == 2)
+        precondition(restored?.versions.allSatisfy { $0.attachments.first?.roundLayout == layout } == true)
+        let result = try vault.removeMedia(vault.mediaInventory(peer: id.peer), kinds: [.roundVideo])
+        precondition(result.count == 1 && result.bytes == 64)
+        vault = try AvaVault(directory: root, secret: secret)
+        precondition(vault.record(id)?.versions.allSatisfy { $0.attachments.first?.roundLayout == nil } == true)
+        print("PASS • round video metadata, legacy rows, late enrichment, edits, deletion, restart and cleanup")
     }
 
     static func archive() throws {

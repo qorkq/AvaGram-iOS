@@ -2,6 +2,25 @@ import Foundation
 import Postbox
 import SwiftSignalKit
 
+extension AvaRoundVideoLayout {
+    // Keep only Telegram's display events in the authenticated vault. No
+    // cloud file reference, thumbnail, peer or access hash is necessary.
+    init?(seconds: Double, metadata: TelegramMediaVideoDisplayMetadata) {
+        guard seconds.isFinite, seconds > 0, seconds <= 604800, (1 ... 1024).contains(metadata.events.count) else { return nil }
+        let encoder = PostboxEncoder()
+        metadata.encode(encoder)
+        let bytes = encoder.makeData()
+        guard !bytes.isEmpty, bytes.count <= 512 * 1024 else { return nil }
+        self.init(seconds: seconds, timeline: bytes)
+    }
+
+    var displayMetadata: TelegramMediaVideoDisplayMetadata? {
+        guard seconds.isFinite, seconds > 0, seconds <= 604800, !timeline.isEmpty, timeline.count <= 512 * 1024 else { return nil }
+        let value = TelegramMediaVideoDisplayMetadata(decoder: PostboxDecoder(buffer: MemoryBuffer(data: timeline)))
+        return (1 ... 1024).contains(value.events.count) ? value : nil
+    }
+}
+
 /// Telegram's own photo, video, audio and document nodes read exactly the same data
 /// interface as other local files. The archive owns any short-lived, protected export.
 /// No Cloud resource identifiers, mutable references or remote file URLs are restored.
@@ -170,8 +189,11 @@ public extension AvaDeletedMessageAttribute {
                     let round = item.kind == "Кружок"
                     if item.kind == "GIF" { fields.append(.Animated) }
                     if round { tags.insert(.voiceOrInstantVideo) }
-                    fields.append(.Video(duration: Double(duration), size: dimensions, flags: round ? [.instantRoundVideo] : [],
-                                         preloadSize: nil, coverTime: nil, videoCodec: nil))
+                    let layout = round ? item.roundLayout : nil
+                    let metadata = layout?.displayMetadata
+                    let seconds = metadata == nil ? Double(duration) : (layout?.seconds ?? Double(duration))
+                    fields.append(.Video(duration: seconds, size: dimensions, flags: round ? [.instantRoundVideo] : [],
+                                         preloadSize: nil, coverTime: nil, videoCodec: nil, displayMetadata: metadata))
                 case "Стикер":
                     fields.append(.Sticker(displayText: item.stickerEmoji ?? "", packReference: nil, maskData: nil))
                     fields.append(.ImageSize(size: dimensions))

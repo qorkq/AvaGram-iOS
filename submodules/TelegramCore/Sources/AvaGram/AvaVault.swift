@@ -37,6 +37,13 @@ struct AvaEmojiRequests {
     var keys: [AvaMessageKey] { Array(entries.keys) }
 }
 
+/// The two camera feeds share one video. The unrounded duration and event
+/// timeline tell Telegram which parts to display, at which times and in which shape.
+struct AvaRoundVideoLayout: Codable, Equatable, Sendable {
+    let seconds: Double
+    let timeline: Data
+}
+
 public struct AvaAttachment: Codable, Equatable, Sendable {
     public let resource: String
     public let name: String
@@ -55,6 +62,7 @@ public struct AvaAttachment: Codable, Equatable, Sendable {
     public var emojiFileId: Int64?
     public var emojiPremium: Bool?
     public var emojiSingleColor: Bool?
+    var roundLayout: AvaRoundVideoLayout?
     public var durationText: String? {
         guard let duration, duration > 0 else { return nil }
         return String(format: "%d:%02d", duration / 60, duration % 60)
@@ -443,9 +451,13 @@ final class AvaVault {
             if row.wasCleared(key) {
                 incoming.attachments[index].tinyPreview = nil
                 incoming.attachments[index].waveform = nil
+                incoming.attachments[index].roundLayout = nil
             }
             if let original = current.attachments.first(where: { $0.resource == key }) {
                 incoming.attachments[index].localId = original.localId ?? incoming.attachments[index].localId
+                if incoming.attachments[index].kind == "Кружок", incoming.attachments[index].roundLayout == nil, !row.wasCleared(key) {
+                    incoming.attachments[index].roundLayout = original.roundLayout
+                }
             }
         }
         if var files = incoming.emojiFiles {
@@ -466,9 +478,19 @@ final class AvaVault {
             for item in incoming.emojiFiles ?? [] where !merged.contains(where: { $0.emojiFileId == item.emojiFileId }) {
                 merged.append(item)
             }
-            guard routingChanged || incoming.editedAt > current.editedAt || merged.count != (current.emojiFiles?.count ?? 0) else { return false }
+            // A pre-upload copy can precede Telegram's display metadata. Enrich
+            // the stored file in place, without inventing a text edit.
+            var attachments = current.attachments
+            for index in attachments.indices where attachments[index].kind == "Кружок" {
+                if let layout = incoming.attachments[index].roundLayout {
+                    attachments[index].roundLayout = layout
+                    attachments[index].width = incoming.attachments[index].width ?? attachments[index].width
+                    attachments[index].height = incoming.attachments[index].height ?? attachments[index].height
+                }
+            }
+            guard routingChanged || incoming.editedAt > current.editedAt || attachments != current.attachments || merged.count != (current.emojiFiles?.count ?? 0) else { return false }
             row.versions[row.versions.count - 1] = AvaRevision(text: current.text, editedAt: incoming.editedAt,
-                attachments: current.attachments, entities: current.entities, emojiFiles: merged.isEmpty ? nil : merged)
+                attachments: attachments, entities: current.entities, emojiFiles: merged.isEmpty ? nil : merged)
             try persist(row)
             return true
         }
@@ -641,6 +663,7 @@ final class AvaVault {
                     row.versions[i].attachments[j].bytes = nil
                     row.versions[i].attachments[j].tinyPreview = nil
                     row.versions[i].attachments[j].waveform = nil
+                    row.versions[i].attachments[j].roundLayout = nil
                 }
             }
             try persist(row)

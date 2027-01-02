@@ -18,7 +18,6 @@ import PremiumUI
 private final class JerkgramDiagnosticSettingsController: ItemListController {
     var diagnosticRoute = "settingsSubpage"
     var refreshSettingsOnAppearance: (() -> Void)?
-    var aboutVisibilityChanged: ((Bool) -> Void)?
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         self.refreshSettingsOnAppearance?()
@@ -26,15 +25,12 @@ private final class JerkgramDiagnosticSettingsController: ItemListController {
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        self.aboutVisibilityChanged?(true)
         JerkgramPerformanceDiagnostics.shared.setVisibleRoute(self.diagnosticRoute, owner: self)
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        self.aboutVisibilityChanged?(false)
         JerkgramPerformanceDiagnostics.shared.clearVisibleRoute(owner: self)
     }
-    deinit { self.aboutVisibilityChanged?(false) }
 }
 
 private final class JerkgramRefreshIntervalProbe: NSObject {
@@ -617,9 +613,6 @@ private func jerkgramPersistChangedSettings(
             runtimeChangedKeys.insert(key)
             runtimeValue.write(to: defaults, key: key)
         }
-        if key == GhostBaseKey.scheduledSend {
-            runtimeValue.write(to: UserDefaults(suiteName: "group.com.jerkgram.ios") ?? defaults, key: key)
-        }
     }
     // A committed snapshot is immediately ready for the next page. All
     // compatibility values are committed before publication/account handoff;
@@ -989,7 +982,6 @@ private enum GhostBaseSettingsPage: Equatable {
 
 private final class GhostBaseSettingsArguments {
     let context: AccountContext
-    let openAboutChannel: (EnginePeer) -> Void
     let runResearchAction: (String) -> Void
     let updateBool: (String, Bool) -> Void
     let openPage: (GhostBaseSettingsPage) -> Void
@@ -1001,7 +993,6 @@ private final class GhostBaseSettingsArguments {
 
     init(
         context: AccountContext,
-        openAboutChannel: @escaping (EnginePeer) -> Void,
         runResearchAction: @escaping (String) -> Void,
         updateBool: @escaping (String, Bool) -> Void,
         openPage: @escaping (GhostBaseSettingsPage) -> Void,
@@ -1011,7 +1002,6 @@ private final class GhostBaseSettingsArguments {
         presentPreviewController: @escaping (ViewController) -> Void
     ) {
         self.context = context
-        self.openAboutChannel = openAboutChannel
         self.runResearchAction = runResearchAction
         self.updateBool = updateBool
         self.openPage = openPage
@@ -1058,27 +1048,10 @@ private func JerkgramSettingsStatusItem(
 
 
 
-private let jerkgramTelemetryEnabledKey = "jerkgram.telemetry.anonymous.enabled"
-private func jerkgramTelemetryEnabled() -> Bool {
-    let defaults = UserDefaults.standard
-    return defaults.object(forKey: jerkgramTelemetryEnabledKey) == nil ? true : defaults.bool(forKey: jerkgramTelemetryEnabledKey)
-}
-private func jerkgramSetTelemetryEnabled(_ enabled: Bool) {
-    // Close the app transport gate synchronously before making OFF visible.
-    // The subsequent notification owns asynchronous local queue cleanup.
-    if !enabled {
-        NotificationCenter.default.post(name: Notification.Name("JerkgramTelemetryPreferenceWillDisable"), object: nil)
-    }
-    UserDefaults.standard.set(enabled, forKey: jerkgramTelemetryEnabledKey)
-    NotificationCenter.default.post(name: Notification.Name("JerkgramTelemetryPreferenceChanged"), object: nil)
-}
-
 private enum GhostBaseSettingsEntry: ItemListNodeEntry {
     case messagesPreview(Int32, Bool, Bool, Bool, Bool)
     case mediaAnimation(Int32)
     case aboutIdentity(Int32)
-    case aboutValue(Int32, Int32, String, String)
-    case telemetryToggle(Int32, Int32, String, Bool)
     case header(Int32, String)
     case toggle(Int32, Int32, String, String, Bool, enabled: Bool = true)
     case inlineToggle(Int32, Int32, String, String, Bool, Bool)
@@ -1089,7 +1062,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
     case downloadBoost(Int32, Int32, String, enabled: Bool = true)
     case selector(Int32, Int32, String, String)
     case stylePreview(Int32, Int32, String)
-    case aboutChannel(Int32, Int32, String, EnginePeer?, String, Bool)
     case researchAction(Int32, Int32, String, String)
     case researchInfo(Int32, Int32, String)
     case info(Int32, String)
@@ -1100,10 +1072,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
         case let .mediaAnimation(section): return section
         case let .aboutIdentity(section): return section
         case let .header(section, _):
-            return section
-        case let .aboutValue(section, _, _, _):
-            return section
-        case let .telemetryToggle(section, _, _, _):
             return section
         case let .toggle(section, _, _, _, _, _):
             return section
@@ -1123,8 +1091,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
             return section
         case let .stylePreview(section, _, _):
             return section
-        case let .aboutChannel(section, _, _, _, _, _):
-            return section
         case let .researchAction(section, _, _, _):
             return section
         case let .researchInfo(section, _, _):
@@ -1141,10 +1107,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
         case let .aboutIdentity(section): return section * 1000 - 1
         case let .header(section, _):
             return section * 1000
-        case let .aboutValue(section, index, _, _):
-            return section * 1000 + index
-        case let .telemetryToggle(section, index, _, _):
-            return section * 1000 + index
         case let .toggle(section, index, _, _, _, _):
             return section * 1000 + index
         case let .ghostDisclosure(section, index, _, _, _):
@@ -1162,8 +1124,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
         case let .selector(section, index, _, _):
             return section * 1000 + index
         case let .stylePreview(section, index, _):
-            return section * 1000 + index
-        case let .aboutChannel(section, index, _, _, _, _):
             return section * 1000 + index
         case let .researchAction(section, index, _, _):
             return section * 1000 + index
@@ -1190,16 +1150,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
         case let .header(ls, lt):
             if case let .header(rs, rt) = rhs {
                 return ls == rs && lt == rt
-            }
-            return false
-        case let .aboutValue(ls, li, lt, lv):
-            if case let .aboutValue(rs, ri, rt, rv) = rhs {
-                return ls == rs && li == ri && lt == rt && lv == rv
-            }
-            return false
-        case let .telemetryToggle(ls, li, lt, lv):
-            if case let .telemetryToggle(rs, ri, rt, rv) = rhs {
-                return ls == rs && li == ri && lt == rt && lv == rv
             }
             return false
         case let .ghostDisclosure(ls, li, lt, lx, le):
@@ -1244,12 +1194,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
         case let .stylePreview(ls, li, lv):
             if case let .stylePreview(rs, ri, rv) = rhs {
                 return ls == rs && li == ri && lv == rv
-            }
-            return false
-        case let .aboutChannel(ls, li, lt, lp, lv, ll):
-            if case let .aboutChannel(rs, ri, rt, rp, rv, rl) = rhs {
-                return ls == rs && li == ri && lt == rt
-                    && lp == rp && lv == rv && ll == rl
             }
             return false
         case let .researchAction(ls, li, lt, la):
@@ -1313,35 +1257,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
                     return ghostBaseIsValidStarsAmountInput(updatedText)
                 },
                 action: {}
-            )
-
-        case let .aboutValue(_, _, title, value):
-            return ItemListDisclosureItem(
-                presentationData: presentationData,
-                systemStyle: .glass,
-                title: title,
-                attributedTitle: NSAttributedString(string: title, font: Font.regular(presentationData.fontSize.itemListBaseFontSize), textColor: presentationData.theme.list.itemPrimaryTextColor),
-                label: value,
-                labelStyle: .multilineDetailText,
-                sectionId: self.section,
-                style: .blocks,
-                disclosureStyle: .none,
-                action: nil
-            )
-
-        case let .telemetryToggle(_, _, title, value):
-            return ItemListSwitchItem(
-                presentationData: presentationData,
-                systemStyle: .glass,
-                title: title,
-                value: value,
-                maximumNumberOfLines: 0,
-                sectionId: self.section,
-                style: .blocks,
-                updated: { enabled in
-                    jerkgramSetTelemetryEnabled(enabled)
-                },
-                action: { jerkgramSetTelemetryEnabled(!value) }
             )
 
         case let .ghostDisclosure(_, _, title, expanded, enabled):
@@ -1479,50 +1394,6 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
                 action: nil
             )
 
-        case let .aboutChannel(_, _, title, peer, preview, _):
-            if let peer {
-                return ItemListPeerItem(
-                    presentationData: presentationData,
-                    systemStyle: .glass,
-                    dateTimeFormat: PresentationDateTimeFormat(),
-                    nameDisplayOrder: .firstLast,
-                    context: arguments.context,
-                    peer: peer,
-                    height: .peerList,
-                    aliasHandling: .standard,
-                    nameStyle: .plain,
-                    presence: nil,
-                    text: .text(preview, .secondary),
-                    label: .none,
-                    editing: ItemListPeerItemEditing(
-                        editable: false,
-                        editing: false,
-                        revealed: false
-                    ),
-                    switchValue: nil,
-                    enabled: true,
-                    selectable: true,
-                    sectionId: self.section,
-                    action: {
-                        arguments.openAboutChannel(peer)
-                    },
-                    setPeerIdWithRevealedOptions: { _, _ in },
-                    removePeer: { _ in }
-                )
-            } else {
-                return ItemListDisclosureItem(
-                    presentationData: presentationData,
-                    systemStyle: .glass,
-                    title: title,
-                    label: preview,
-                    labelStyle: .text,
-                    sectionId: self.section,
-                    style: .blocks,
-                    disclosureStyle: .none,
-                    action: nil
-                )
-            }
-
         case let .researchAction(_, _, title, actionId):
             return ItemListDisclosureItem(
                 presentationData: presentationData,
@@ -1533,7 +1404,7 @@ private enum GhostBaseSettingsEntry: ItemListNodeEntry {
                 labelStyle: .text,
                 sectionId: self.section,
                 style: .blocks,
-                disclosureStyle: actionId.hasPrefix("https://") ? .arrow : .none,
+                disclosureStyle: (actionId.hasPrefix("https://") || actionId == "avaArchive") ? .arrow : .none,
                 action: {
                     arguments.runResearchAction(actionId)
                 }
@@ -1992,21 +1863,6 @@ private func ghostBaseProfileIntel2Report(token: JerkgramLegacyProfileHistoryTok
 
 
 
-private enum JerkgramAboutChannelState: Equatable {
-    case loading
-    case available(peer: EnginePeer, preview: String)
-    case unavailable
-}
-
-// Keep the initial list state ready before appearance. Hidden controllers retain
-// their last preview while mapToSignal disposes channel history and polling.
-private func jerkgramVisibleFeed<T>(visible: Signal<Bool, NoError>, initial: T, source: @escaping () -> Signal<T, NoError>) -> Signal<T, NoError> {
-    return .single(initial)
-    |> then(visible |> distinctUntilChanged |> mapToSignal { visible -> Signal<T, NoError> in
-        return visible ? source() : .never()
-    })
-}
-
 private let jerkgramSettingsDidImportNotification = Notification.Name("JerkgramSettingsDidImport")
 
 func jerkgramNotifySettingsImported(accountPeerId: Int64) {
@@ -2049,8 +1905,6 @@ private func ghostBaseSettingsEntries(
     page: GhostBaseSettingsPage,
     isBotAccount: Bool,
     strings: JerkgramStrings,
-    aboutChannelState: JerkgramAboutChannelState,
-    aboutCommunityState: JerkgramAboutChannelState,
     inlineExpanded: Set<String>,
     dateTimeFormat: PresentationDateTimeFormat
 ) -> [GhostBaseSettingsEntry] {
@@ -2058,11 +1912,7 @@ private func ghostBaseSettingsEntries(
     if isBotAccount && page == .ghostMode { return [] }
     var entries: [GhostBaseSettingsEntry] = []
 
-    let ghost = GhostBaseSettingsSection.ghostMode.rawValue
-    let protected = GhostBaseSettingsSection.protectedContent.rawValue
-    let stars = GhostBaseSettingsSection.stars.rawValue
     let debug = GhostBaseSettingsSection.debug.rawValue
-    let footer = GhostBaseSettingsSection.footer.rawValue
 
     if page == .debugResearch {
         entries.append(.header(debug, strings.researchHiddenGiftsProbe))
@@ -2260,6 +2110,9 @@ private func ghostBaseSettingsEntries(
         if !isBotAccount {
             rootEntries.insert(.disclosure(0, 2, strings.ghostMode, "Chat/Context Menu/Eye", .ghostMode), at: 2)
         }
+        let ru = strings.languageCode.hasPrefix("ru")
+        rootEntries.append(.header(1, "AvaGram"))
+        rootEntries.append(.researchAction(1, 1, ru ? "Архив и звонки" : "Archive and Calls", "avaArchive"))
         if jerkgramResearchSettingsVisible {
             rootEntries.append(.disclosure(0, 7, strings.debugResearch, "Chat/Context Menu/FormatCode", .debugResearch))
         }
@@ -2427,13 +2280,16 @@ private func ghostBaseSettingsEntries(
     }
 
     if page == .mediaStories {
+        let ru = strings.languageCode.hasPrefix("ru")
         return [
             .mediaAnimation(0),
             .header(0, strings.languageCode.hasPrefix("ru") ? "Одноразовые медиа" : "View-Once Media"),
             .toggle(0, 2, GhostBaseKey.oneTimeScreenshots, strings.oneTimeScreenshots, state.oneTimeScreenshots),
             .toggle(0, 3, GhostBaseKey.oneTimeScreenRecording, strings.oneTimeScreenRecording, state.oneTimeScreenRecording),
             .toggle(0, 4, GhostBaseKey.oneTimeSave, strings.oneTimeSave, state.oneTimeSave),
-            .header(2, strings.languageCode.hasPrefix("ru") ? "Истории" : "Stories"),
+            .info(0, ru ? "Эти действия в чате зависят от настроек раздела «Защищённый контент». Для повторного просмотра и команды «Сжечь» откройте «Архив и звонки» → «Медиа и снимки»." : "These chat actions use Protected Content settings. For repeat viewing and manual opening receipts, open Archive and Calls → Media and Screenshots."),
+            .researchAction(1, 1, ru ? "Архив и звонки" : "Archive and Calls", "avaArchive"),
+            .header(2, ru ? "Истории" : "Stories"),
             .toggle(2, 1, GhostBaseKey.storySave, strings.storySave, state.storySave),
         ]
     }
@@ -2475,424 +2331,8 @@ private func ghostBaseSettingsEntries(
             .info(0, ru ? "Дополнения основаны на открытом коде Jerkgram, GPL версии 2 или новее. Аналитика Jerkgram отключена." : "Includes code from Jerkgram, GPL version 2 or later. Jerkgram analytics are disabled.")
         ]
     }
-    if page == .debugResearch { return [] }
-
-    entries.append(.header(ghost, strings.ghostMode))
-    entries.append(.toggle(ghost, 1, GhostBaseKey.readMessages, strings.readGhost, state.readMessages))
-    entries.append(.toggle(ghost, 2, GhostBaseKey.typingActions, "Hide Typing", state.typingActions))
-    entries.append(.toggle(ghost, 3, GhostBaseKey.recordingActions, "Hide Recording", state.recordingActions))
-    entries.append(.toggle(ghost, 4, GhostBaseKey.uploadingActions, "Hide Uploading", state.uploadingActions))
-    entries.append(.toggle(ghost, 5, GhostBaseKey.stickerActivity, "Hide Sticker Activity", state.stickerActivity))
-    entries.append(.toggle(ghost, 6, GhostBaseKey.gameActivity, "Hide Game Activity", state.gameActivity))
-    entries.append(.toggle(ghost, 7, GhostBaseKey.emojiActivity, "Hide Emoji Activity", state.emojiActivity))
-    entries.append(.toggle(ghost, 8, GhostBaseKey.presence, "Hide Online", state.presence))
-    entries.append(.toggle(ghost, 9, GhostBaseKey.scheduledSend, strings.scheduledSend, state.scheduledSend))
-
-    entries.append(.header(protected, strings.protectedContent))
-    entries.append(.toggle(protected, 1, GhostBaseKey.protectedEnabled, "Protected Content Bypass", state.protectedEnabled))
-    entries.append(.toggle(protected, 2, GhostBaseKey.protectedGalleryShare, "Gallery Share", state.protectedGalleryShare))
-    entries.append(.toggle(protected, 3, GhostBaseKey.protectedGallerySave, "Gallery Save", state.protectedGallerySave))
-    entries.append(.toggle(protected, 4, GhostBaseKey.protectedGalleryCopy, "Gallery Copy", state.protectedGalleryCopy))
-    entries.append(.toggle(protected, 5, GhostBaseKey.chatSave, "Chat Save", state.chatSave))
-    entries.append(.toggle(protected, 6, GhostBaseKey.chatCopy, "Chat Copy", state.chatCopy))
-    entries.append(.toggle(protected, 7, GhostBaseKey.chatForward, "Chat Forward", state.chatForward))
-    entries.append(.toggle(protected, 8, GhostBaseKey.allowScreenshots, strings.allowScreenshots, state.allowScreenshots))
-    entries.append(.toggle(protected, 9, GhostBaseKey.allowScreenRecording, strings.allowScreenRecording, state.allowScreenRecording))
-    entries.append(.toggle(protected, 10, GhostBaseKey.oneTimeScreenshots, "Allow One-Time Screenshots", state.oneTimeScreenshots))
-    entries.append(.toggle(protected, 11, GhostBaseKey.oneTimeScreenRecording, "One-Time Recording", state.oneTimeScreenRecording))
-    entries.append(.toggle(protected, 12, GhostBaseKey.oneTimeSave, "Allow One-Time Save", state.oneTimeSave))
-    entries.append(.toggle(protected, 13, GhostBaseKey.storySave, "Story Save", state.storySave))
-
-    entries.append(.header(stars, "Stars"))
-    entries.append(.toggle(stars, 1, GhostBaseKey.localStarsEnabled, "Enable Local Stars Balance", state.localStarsEnabled))
-    let ghostBaseStarsDisplay = state.localStarsAmount.isEmpty ? "0" : state.localStarsAmount
-    entries.append(.input(stars, 2, GhostBaseKey.localStarsAmount, strings.localStarsBalance, state.localStarsAmount))
-    entries.append(.info(stars, "Current visual balance: \(ghostBaseStarsDisplay) ⭐"))
-            let telegramId = String(context.account.peerId.id._internalGetInt64Value())
-    let bundleId = Bundle.main.bundleIdentifier ?? "unknown"
-
-    entries.append(.header(debug, "Debug"))
-    let ghostBasePushPrefix = "jerkgram.V10E.Push."
-    let ghostBasePushDefaults = JerkgramPushProbe.snapshot()
-
-    entries.append(.info(debug, """
-Main Push Registration Probe (current process only):
-Total: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "Total"))
-Last: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "Last") ?? "none") x\(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "LastAmount")) @ \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "LastTime"))s uptime
-settingsRead: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "notificationSettingsRead.Count"))
-authTrue: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "requestAuthorizationTrue.Count"))
-authFalse: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "requestAuthorizationFalse.Count"))
-authorizedRegister: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "authorizedRegisterForRemoteNotifications.Count"))
-invalidationRegister: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "invalidationRegisterForRemoteNotifications.Count"))
-didRegisterToken: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "didRegisterDeviceToken.Count"))
-didFailToken: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "didFailRegisterDeviceToken.Count"))
-registerDeviceEntry: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "registerDeviceEntry.Count"))
-registerDeviceRequest: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "registerDeviceRequest.Count"))
-registerDeviceSuccess: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "registerDeviceSuccess.Count"))
-registerDeviceInvalidated: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "registerDeviceInvalidated.Count"))
-registerDeviceError: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "registerDeviceError.Count"))
-didReceiveRemote: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "didReceiveRemoteNotification.Count"))
-remoteEncryptedPayload: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "remoteEncryptedPayload.Count"))
-pushRegistryEncrypted: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryEncryptedPayload.Count"))
-pushRegistryKeyId: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryKeyId.Count"))
-pushRegistryKeyFound: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryNotificationKeyFound.Count"))
-pushRegistryDecryptFailed: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryDecryptFailed.Count"))
-pushRegistryDecrypted: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryDecryptedPayload.Count"))
-pushRegistryJson: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryJson.Count"))
-pushRegistryMsgId: \(ghostBasePushDefaults.integer(forKey: ghostBasePushPrefix + "pushRegistryMsgId.Count"))
-LastAuthorizationStatus: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastAuthorizationStatus") ?? "none")
-LastRegisterFail: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastRegisterFail") ?? "none")
-LastRegisterDeviceType: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastRegisterDeviceType") ?? "none")
-LastRegisterDeviceSandbox: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastRegisterDeviceSandbox") ?? "none")
-LastRegisterDeviceError: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastRegisterDeviceError") ?? "none")
-LastUserInfoKeys: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastUserInfoKeys") ?? "none")
-LastAPSKeys: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastAPSKeys") ?? "none")
-LastPushRegistryKeys: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastPushRegistryKeys") ?? "none")
-LastPushRegistryPayloadKeys: \(ghostBasePushDefaults.string(forKey: ghostBasePushPrefix + "LastPushRegistryPayloadKeys") ?? "none")
-Public main-app path: YES
-NSE required: NO
-"""))
-
-    let ghostBaseNsePrefix = "jerkgram.V10D.NSE."
-    let ghostBaseNseDefaults = UserDefaults(suiteName: "group.com.jerkgram.ios") ?? UserDefaults.standard
-
-    entries.append(.info(debug, """
-Capture Mesh / NSE Probe:
-AppGroup: \(ghostBaseNseDefaults.string(forKey: ghostBaseNsePrefix + "AppGroup") ?? "none")
-Total: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "Total"))
-Last: \(ghostBaseNseDefaults.string(forKey: ghostBaseNsePrefix + "Last") ?? "none") x\(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "LastAmount")) @ \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "LastTime"))
-didReceive: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "didReceive.Count"))
-decryptedPayload: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "decryptedPayload.Count"))
-payloadMsgId: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "payloadMsgId.Count"))
-payloadPeerId: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "payloadPeerId.Count"))
-initialBody: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "initialBody.Count"))
-initialGenericBody: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "initialGenericBody.Count"))
-finalBody: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "finalBody.Count"))
-finalGenericBody: \(ghostBaseNseDefaults.integer(forKey: ghostBaseNsePrefix + "finalGenericBody.Count"))
-LastLocKey: \(ghostBaseNseDefaults.string(forKey: ghostBaseNsePrefix + "LastLocKey") ?? "none")
-LastPayloadKeys: \(ghostBaseNseDefaults.string(forKey: ghostBaseNsePrefix + "LastPayloadKeys") ?? "none")
-LastFinalTitle: \(ghostBaseNseDefaults.string(forKey: ghostBaseNsePrefix + "LastFinalTitle") ?? "none")
-LastFinalBody: \(ghostBaseNseDefaults.string(forKey: ghostBaseNsePrefix + "LastFinalBody") ?? "none")
-"""))
-
-    let ghostBaseCorePrefixV10C = "jerkgram.V10C.Core."
-    let ghostBaseCoreDefaultsV10C = UserDefaults.standard
-
-    entries.append(.info(debug, """
-Core Difference Deep Probe:
-Total: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "Total"))
-Last: \(ghostBaseCoreDefaultsV10C.string(forKey: ghostBaseCorePrefixV10C + "Last") ?? "none") x\(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "LastAmount")) @ \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "LastTime"))
-diffRuns: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "differenceRuns.Count"))
-diffNewMessages: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "differenceNewMessages.Count"))
-diffOtherUpdates: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "differenceOtherUpdates.Count"))
-deleteEvents: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "deleteMessagesEvents.Count"))
-deleteIds: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "deleteMessageIds.Count"))
-lastDeleteIds: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "LastDeleteIdsCount"))
-lastDiffNewMessages: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "LastDifferenceNewMessagesCount"))
-lastDiffOtherUpdates: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "LastDifferenceOtherUpdatesCount"))
-lastDiffDeleteIds: \(ghostBaseCoreDefaultsV10C.integer(forKey: ghostBaseCorePrefixV10C + "LastDifferenceDeleteMessageIdsCount"))
-"""))
-
-
-    let ghostBaseRawPrefixV10F = "jerkgram.V10F.Raw."
-    let ghostBaseRawDefaultsV10F = UserDefaults.standard
-
-    entries.append(.info(debug, """
-v1.0Q Raw Delete Mapping:
-QRawDeleteEvents: \(UserDefaults.standard.integer(forKey: "jerkgram.V10Q.RawDeleteEvents"))
-QLastRawDeleteSource: \(UserDefaults.standard.string(forKey: "jerkgram.V10Q.LastRawDeleteSource") ?? "none")
-QLastRawDeleteIdCount: \(UserDefaults.standard.integer(forKey: "jerkgram.V10Q.LastRawDeleteIdCount"))
-QLastMappedDeleteIdCount: \(UserDefaults.standard.integer(forKey: "jerkgram.V10Q.LastMappedDeleteIdCount"))
-QLastRawDeleteIds: \(UserDefaults.standard.string(forKey: "jerkgram.V10Q.LastRawDeleteIds") ?? "none")
-QLastMappedDeleteIds: \(UserDefaults.standard.string(forKey: "jerkgram.V10Q.LastMappedDeleteIds") ?? "none")
-QVerdict: \(UserDefaults.standard.string(forKey: "jerkgram.V10Q.Verdict") ?? "none")
-
-SH2 Standalone Share Scheduled:
-SH2StandaloneScheduledIntercept: \(UserDefaults.standard.integer(forKey: "jerkgram.SH2.StandaloneScheduledIntercept.Count"))
-SH2LastStandalonePeerId: \(UserDefaults.standard.string(forKey: "jerkgram.SH2.LastStandalonePeerId") ?? "none")
-SH2LastStandaloneScheduleTime: \(UserDefaults.standard.integer(forKey: "jerkgram.SH2.LastStandaloneScheduleTime"))
-
-OT2 ViewOnce Visual Keep:
-OT2ViewOnceVisibleKeep: \(UserDefaults.standard.integer(forKey: "jerkgram.OT2.ViewOnceVisibleKeep.Count"))
-OT2LastViewOnceVisibleId: \(UserDefaults.standard.string(forKey: "jerkgram.OT2.LastViewOnceVisibleId") ?? "none")
-
-v1.0P Pre-delete Shadow Trace:
-PDeleteEvents: \(UserDefaults.standard.integer(forKey: "jerkgram.V10P.DeleteEvents"))
-PLastDeleteSource: \(UserDefaults.standard.string(forKey: "jerkgram.V10P.LastDeleteSource") ?? "none")
-PLastDeleteIdCount: \(UserDefaults.standard.integer(forKey: "jerkgram.V10P.LastDeleteIdCount"))
-PPreDeleteMessageHits: \(UserDefaults.standard.integer(forKey: "jerkgram.V10P.PreDeleteMessageHits"))
-PPreDeleteTextHits: \(UserDefaults.standard.integer(forKey: "jerkgram.V10P.PreDeleteTextHits"))
-PLastPreDeleteId: \(UserDefaults.standard.string(forKey: "jerkgram.V10P.LastPreDeleteId") ?? "none")
-PLastPreDeletePeer: \(UserDefaults.standard.string(forKey: "jerkgram.V10P.LastPreDeletePeer") ?? "none")
-PLastPreDeleteTextLength: \(UserDefaults.standard.integer(forKey: "jerkgram.V10P.LastPreDeleteTextLength"))
-PLastPreDeleteText: \(UserDefaults.standard.string(forKey: "jerkgram.V10P.LastPreDeleteText") ?? "none")
-PVerdict: \(UserDefaults.standard.string(forKey: "jerkgram.V10P.Verdict") ?? "none")
-
-SH1 Share Scheduled Send:
-SH1ShareScheduledIntercept: \(UserDefaults.standard.integer(forKey: "jerkgram.SH1.ShareScheduledIntercept.Count"))
-SH1LastSharePeerId: \(UserDefaults.standard.string(forKey: "jerkgram.SH1.LastSharePeerId") ?? "none")
-SH1LastShareMessageCount: \(UserDefaults.standard.integer(forKey: "jerkgram.SH1.LastShareMessageCount"))
-SH1LastShareScheduleTime: \(UserDefaults.standard.integer(forKey: "jerkgram.SH1.LastShareScheduleTime"))
-
-OT1 Timer Media Local Keep:
-OT1OutgoingKeepBlocked: \(UserDefaults.standard.integer(forKey: "jerkgram.OT1.OutgoingKeepBlocked.Count"))
-OT1AutoremoveKeepBlocked: \(UserDefaults.standard.integer(forKey: "jerkgram.OT1.AutoremoveKeepBlocked.Count"))
-OT1OutgoingKeepPath: \(UserDefaults.standard.string(forKey: "jerkgram.OT1.OutgoingKeepPath") ?? "none")
-
-v1.0O Persistent SourcePeer Candidate:
-OSourcePeerPersistedRaw: \(UserDefaults.standard.object(forKey: "jerkgram.V10O.Persistent.SourcePeerIdRaw") as? Int64 ?? 0)
-OSourcePeerPersistedId: \(UserDefaults.standard.string(forKey: "jerkgram.V10O.Persistent.SourcePeerId") ?? "none")
-OSourcePeerPersistedSource: \(UserDefaults.standard.string(forKey: "jerkgram.V10O.Persistent.SourcePeerSource") ?? "none")
-OSourcePeerRuntimeRaw: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "OSourcePeerRuntimeRaw") ?? "none")
-OSourcePeerPersistedRawLastUse: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "OSourcePeerPersistedRaw") ?? "none")
-OSourcePeerUsedRaw: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "OSourcePeerUsedRaw") ?? "none")
-OSourcePeerCandidateStatus: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "OSourcePeerCandidateStatus") ?? "none")
-
-READ3 Runtime Probe:
-R3UIPeerIdRaw: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.UI.PeerIdRaw") as? Int64 ?? 0)
-R3UIMessageId: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.UI.MessageId") as? Int32 ?? 0)
-R3UIPeerType: \(UserDefaults.standard.string(forKey: "jerkgram.READ3.UI.PeerType") ?? "none")
-R3UIParticipantCount: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.UI.ParticipantCount") as? Int ?? -2)
-R3UIThreshold: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.UI.Threshold") as? Int ?? -1)
-R3UIAction: \(UserDefaults.standard.string(forKey: "jerkgram.READ3.UI.Action") ?? "none")
-R3LastPeerIdRaw: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.LastPeerIdRaw") as? Int64 ?? 0)
-R3LastMessageId: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.LastMessageId") as? Int32 ?? 0)
-R3LastApi: \(UserDefaults.standard.string(forKey: "jerkgram.READ3.LastApi") ?? "none")
-R3LastResponse: \(UserDefaults.standard.string(forKey: "jerkgram.READ3.LastResponse") ?? "none")
-R3ForcedApiRawCount: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.ForcedApiRawCount") as? Int ?? -1)
-R3ForcedCount: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.ForcedCount") as? Int ?? -1)
-R3FirstUserId: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.FirstUserId") as? Int64 ?? 0)
-R3FirstReadDate: \(UserDefaults.standard.object(forKey: "jerkgram.READ3.FirstReadDate") as? Int32 ?? 0)
-R3LastErrorRaw: \(UserDefaults.standard.string(forKey: "jerkgram.READ3.LastErrorRaw") ?? "none")
-R3FinalVerdict: \(UserDefaults.standard.string(forKey: "jerkgram.READ3.FinalVerdict") ?? "none")
-
-v1.0O SourcePeer Verdict:
-NSourcePeerVerdict: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerVerdict") ?? "none")
-NLastSourcePeerId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NLastSourcePeerId") ?? "none")
-NLastSourcePeerIdRaw: \(ghostBaseRawDefaultsV10F.object(forKey: ghostBaseRawPrefixV10F + "NLastSourcePeerIdRaw") as? Int64 ?? 0)
-NLastSourcePeerSource: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NLastSourcePeerSource") ?? "none")
-NSourcePeerSaved: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerSaved.Count"))
-
-NSourcePeerCandidateStatus: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerCandidateStatus") ?? "none")
-NSourcePeerPresent: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerPresent.Count"))
-NSourcePeerMissing: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerMissing.Count"))
-NSourcePeerInStatePeers: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerInStatePeers.Count"))
-NSourcePeerMissingFromStatePeers: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerMissingFromStatePeers.Count"))
-
-NSourcePeerHistoryResponse: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerHistoryResponse.Count"))
-NSourcePeerLastRequestedId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerLastRequestedId") ?? "none")
-NSourcePeerLastApiMessageCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerLastApiMessageCount") ?? "none")
-
-NSourcePeerTargetHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerTargetHit.Count"))
-NSourcePeerNonExactTargetHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerNonExactTargetHit.Count"))
-NSourcePeerTargetMarker: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerTargetMarker") ?? "none")
-NSourcePeerTargetText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerTargetText") ?? "none")
-
-NSourcePeerExactMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerExactMessage.Count"))
-NSourcePeerExactEmpty: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerExactEmpty.Count"))
-NSourcePeerExactService: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "nSourcePeerExactService.Count"))
-NSourcePeerExactTextLength: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerExactTextLength") ?? "none")
-NSourcePeerExactText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "NSourcePeerExactText") ?? "none")
-
-v1.0M Current Test Verdict:
-MTargetVerdict: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MTargetVerdict") ?? "none")
-MCurrentMarker: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MCurrentMarker") ?? "none")
-
-MTargetSnapshotHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "mTargetSnapshotHit.Count"))
-MTargetHistoryHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "mTargetHistoryHit.Count"))
-MTargetExactHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "mTargetExactHit.Count"))
-MTargetText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MTargetText") ?? "none")
-MTargetSnapshotText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MTargetSnapshotText") ?? "none")
-
-MFetchShapeCase: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MLastFetchShapeCase") ?? "none")
-MFetchShapeId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MLastFetchShapeId") ?? "none")
-MFetchShapePeer: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MLastFetchShapePeer") ?? "none")
-MFetchShapeTextLength: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MLastFetchShapeTextLength") ?? "none")
-
-MExactHitWithText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "mExactHitWithText.Count"))
-MExactHitWithoutText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "mExactHitWithoutText.Count"))
-MExactCollisionCount: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "mExactIdCollision.Count"))
-MExactCollisionRequestedId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MExactCollisionRequestedId") ?? "none")
-MExactCollisionPeer: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MExactCollisionPeer") ?? "none")
-MExactCollisionCase: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MExactCollisionCase") ?? "none")
-MExactCollisionId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MExactCollisionId") ?? "none")
-MExactCollisionText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MExactCollisionText") ?? "none")
-
-MExactCollisionList:
-\(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "MExactCollisionList") ?? "none")
-
-v1.0L Target Verdict:
-TargetVerdict: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "TargetVerdict") ?? "none")
-TargetMarker: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "TargetMarker") ?? "none")
-TargetSnapshotHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "targetSnapshotHit.Count"))
-TargetHistoryHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "targetHistoryHit.Count"))
-TargetExactHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "targetExactHit.Count"))
-TargetText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "TargetText") ?? "none")
-TargetSnapshotText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "TargetSnapshotText") ?? "none")
-
-ExactHitCount: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "exactHitCount.Count"))
-ExactHitMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "exactHitMessage.Count"))
-ExactHitEmpty: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "exactHitEmpty.Count"))
-ExactHitService: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "exactHitService.Count"))
-ExactHitWithText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "exactHitWithText.Count"))
-ExactHitWithoutText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "exactHitWithoutText.Count"))
-
-ExactHitRequestedId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitRequestedId") ?? "none")
-ExactHitPeer: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitPeer") ?? "none")
-ExactHitCase: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitCase") ?? "none")
-ExactHitId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitId") ?? "none")
-ExactHitTextLength: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitTextLength") ?? "none")
-ExactHitText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitText") ?? "none")
-ExactHitMedia: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitMedia") ?? "none")
-
-ExactHitList:
-\(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ExactHitList") ?? "none")
-
-Raw Difference Snapshot Probe:
-Total: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "Total"))
-Last: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "Last") ?? "none") x\(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "LastAmount")) @ \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "LastTime"))
-snapshotSeen: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotSeen.Count"))
-snapshotSaved: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotSaved.Count"))
-snapshotWithText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotWithText.Count"))
-snapshotEmptyText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotEmptyText.Count"))
-snapshotWithGlobalId: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotWithGlobalId.Count"))
-fromDifference: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotFromDifference.Count"))
-fromUpdateNewMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotFromUpdateNewMessage.Count"))
-fromUpdateNewChannelMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotFromUpdateNewChannelMessage.Count"))
-fromChannelDifference: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "snapshotFromChannelDifference.Count"))
-deleteDirectSeen: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteDirectSeen.Count"))
-deleteDirectIds: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteDirectIds.Count"))
-deleteGlobalSeen: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalSeen.Count"))
-deleteGlobalIds: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalIds.Count"))
-deleteSnapshotHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteSnapshotHit.Count"))
-deleteSnapshotMiss: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteSnapshotMiss.Count"))
-deleteGlobalSnapshotHit: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalSnapshotHit.Count"))
-deleteGlobalSnapshotMiss: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalSnapshotMiss.Count"))
-deleteGlobalResolverSeen: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalResolverSeen.Count"))
-deleteGlobalResolvedIds: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalResolvedIds.Count"))
-deleteGlobalResolverMiss: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteGlobalResolverMiss.Count"))
-deleteResolvedCurrentText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "deleteResolvedCurrentText.Count"))
-fetchRaceStarted: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceStarted.Count"))
-fetchRaceIds: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceIds.Count"))
-fetchRaceResponse: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceResponse.Count"))
-fetchRaceEmpty: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceEmpty.Count"))
-fetchRaceWithText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceWithText.Count"))
-fetchRaceStoreMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceStoreMessage.Count"))
-fetchRaceError: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchRaceError.Count"))
-fetchShapeSeen: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchShapeSeen.Count"))
-fetchShapeMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchShapeMessage.Count"))
-fetchShapeMessageEmpty: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchShapeMessageEmpty.Count"))
-fetchShapeMessageService: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "fetchShapeMessageService.Count"))
-historyProbeStarted: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeStarted.Count"))
-historyProbeInputIds: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeInputIds.Count"))
-historyProbeChatListResponse: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeChatListResponse.Count"))
-historyProbeCandidatePeers: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeCandidatePeers.Count"))
-historyProbeNoCandidates: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeNoCandidates.Count"))
-historyProbePeerTried: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbePeerTried.Count"))
-historyProbeResponse: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeResponse.Count"))
-historyProbeEmpty: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeEmpty.Count"))
-historyProbeMessage: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeMessage.Count"))
-historyProbeMessageEmpty: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeMessageEmpty.Count"))
-historyProbeMessageService: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeMessageService.Count"))
-historyProbeExactId: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeExactId.Count"))
-historyProbeExactEmptyId: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeExactEmptyId.Count"))
-historyProbeWithText: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeWithText.Count"))
-historyProbeError: \(ghostBaseRawDefaultsV10F.integer(forKey: ghostBaseRawPrefixV10F + "historyProbeError.Count"))
-LastSnapshotSource: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastSnapshotSource") ?? "none")
-LastSnapshotKey: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastSnapshotKey") ?? "none")
-LastSnapshotGlobalId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastSnapshotGlobalId") ?? "none")
-LastSnapshotText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastSnapshotText") ?? "none")
-LastDeleteSource: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteSource") ?? "none")
-LastDeleteIdsCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteIdsCount") ?? "none")
-LastDeleteGlobalIdsCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteGlobalIdsCount") ?? "none")
-LastDeleteGlobalInputIdsCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteGlobalInputIdsCount") ?? "none")
-LastDeleteGlobalResolvedIdsCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteGlobalResolvedIdsCount") ?? "none")
-LastDeleteResolvedKey: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteResolvedKey") ?? "none")
-LastDeleteResolvedText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteResolvedText") ?? "none")
-LastFetchRaceSource: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchRaceSource") ?? "none")
-LastFetchRaceIdsCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchRaceIdsCount") ?? "none")
-LastFetchRaceApiMessageCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchRaceApiMessageCount") ?? "none")
-LastFetchRaceMessageKey: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchRaceMessageKey") ?? "none")
-LastFetchRaceText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchRaceText") ?? "none")
-LastFetchRaceError: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchRaceError") ?? "none")
-LastFetchShapeSource: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeSource") ?? "none")
-LastFetchShapeCase: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeCase") ?? "none")
-LastFetchShapeId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeId") ?? "none")
-LastFetchShapeFlags: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeFlags") ?? "none")
-LastFetchShapeFlags2: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeFlags2") ?? "none")
-LastFetchShapePeer: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapePeer") ?? "none")
-LastFetchShapeFrom: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeFrom") ?? "none")
-LastFetchShapeDate: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeDate") ?? "none")
-LastFetchShapeTextLength: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeTextLength") ?? "none")
-LastFetchShapeTextPreview: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeTextPreview") ?? "none")
-LastFetchShapeMedia: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeMedia") ?? "none")
-LastFetchShapeAction: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastFetchShapeAction") ?? "none")
-LastHistoryProbeInputIdsCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeInputIdsCount") ?? "none")
-LastHistoryProbeStateCandidateCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeStateCandidateCount") ?? "none")
-LastHistoryProbeChatListCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeChatListCount") ?? "none")
-LastHistoryProbeCandidateCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeCandidateCount") ?? "none")
-LastHistoryProbeCandidatePeers: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeCandidatePeers") ?? "none")
-LastHistoryProbePeer: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbePeer") ?? "none")
-LastHistoryProbeRequestedId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeRequestedId") ?? "none")
-LastHistoryProbeApiMessageCount: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeApiMessageCount") ?? "none")
-LastHistoryProbeCase: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeCase") ?? "none")
-LastHistoryProbeId: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeId") ?? "none")
-LastHistoryProbePeerFromMessage: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbePeerFromMessage") ?? "none")
-LastHistoryProbeDate: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeDate") ?? "none")
-LastHistoryProbeTextLength: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeTextLength") ?? "none")
-LastHistoryProbeText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeText") ?? "none")
-LastHistoryProbeMedia: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeMedia") ?? "none")
-LastHistoryProbeAction: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeAction") ?? "none")
-LastHistoryProbeError: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastHistoryProbeError") ?? "none")
-
-TestEpoch: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "TestEpoch") ?? "none")
-EpochStartedAt: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "EpochStartedAt") ?? "none")
-ResetMode: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "ResetMode") ?? "none")
-
-Timeline:
-\(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "Timeline") ?? "none")
-
-LastDeleteSnapshotKey: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteSnapshotKey") ?? "none")
-LastDeleteSnapshotText: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteSnapshotText") ?? "none")
-LastDeleteSnapshotTexts: \(ghostBaseRawDefaultsV10F.string(forKey: ghostBaseRawPrefixV10F + "LastDeleteSnapshotTexts") ?? "none")
-"""))
-
-    let ghostBaseCorePrefix = "jerkgram.V10B.Core."
-    let ghostBaseCoreDefaults = UserDefaults.standard
-    let ghostBaseCoreTotal = ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "Total")
-    let ghostBaseCoreLast = ghostBaseCoreDefaults.string(forKey: ghostBaseCorePrefix + "Last") ?? "none"
-    let ghostBaseCoreLastTime = ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "LastTime")
-
-    entries.append(.info(debug, """
-Core Difference Probe:
-Total: \(ghostBaseCoreTotal)
-Last: \(ghostBaseCoreLast) @ \(ghostBaseCoreLastTime)
-newMessage: \(ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "newMessage.Count"))
-deleteMessages: \(ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "deleteMessages.Count"))
-editMessage: \(ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "editMessage.Count"))
-newChannelMessage: \(ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "newChannelMessage.Count"))
-deleteChannelMessages: \(ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "deleteChannelMessages.Count"))
-editChannelMessage: \(ghostBaseCoreDefaults.integer(forKey: ghostBaseCorePrefix + "editChannelMessage.Count"))
-"""))
-
-    entries.append(.info(debug, """
-Telegram ID: \(telegramId)
-Bundle ID: \(bundleId)
-AppGroup: group.com.jerkgram.ios
-Base: Official Telegram 12.9.2
-KeychainFix: sideloadKeychainFix.dylib
-Version: v1.1G-unified-recovery
-"""))
-
-    entries.append(.info(footer, "Profile Blur settings apply when a profile is opened. Activity Ghost hides typing, recording, uploading, sticker, game and emoji activity when enabled. v0.5C adds a lower-layer activity guard. Hide Online is active in v0.6A. Read Ghost is active in v0.6B. Read Ghost Extras are active in v0.6C. Scheduled Send is active in v0.7D. Protected Content controls and Internal ShareController Scheduled Send are active in v0.8C."))
-
-    if page == .debugResearch {
-        return entries.filter {
-            $0.section == debug
-        }
-    }
-
-    return entries
+    // The backup and GRAM editors have their own controllers.
+    return page == .debugResearch ? entries : []
 }
 
 public func ghostBaseSettingsController(
@@ -3568,24 +3008,17 @@ private func ghostBaseSettingsPageController(
         ))
     }
 
-    let aboutVisibility = ValuePromise(false, ignoreRepeated: true)
-    func aboutFeed(_ username: String) -> Signal<JerkgramAboutChannelState, NoError> {
-        // Project links do not subscribe to history views or channel polling.
-        return .single(.unavailable)
-    }
-    let aboutChannelSignal = aboutFeed("JerkgramApp")
-    let aboutCommunitySignal = aboutFeed("JerkgramCommunity")
-    var openAboutChannelImpl: ((EnginePeer) -> Void)?
     var openProjectLinkImpl: ((String) -> Void)?
     var presentPreviewImpl: ((ViewController) -> Void)?
     var sharePerformanceImpl: (() -> Void)?
 
     let arguments = GhostBaseSettingsArguments(
         context: context,
-        openAboutChannel: { peer in
-            openAboutChannelImpl?(peer)
-        },
         runResearchAction: { action in
+            if action == "avaArchive" {
+                NotificationCenter.default.post(name: Notification.Name("AvaGram.openSettings"), object: context)
+                return
+            }
             if action == "settings2GhostExceptions" { pushController?(jerkgramGhostExceptionsController(context: context)); return }
             if action == "https://github.com/qorkq/AvaGram-iOS" || action == "https://github.com/jerkgram/Jerkgram-iOS/tree/v1.3.1" {
                 openProjectLinkImpl?(action)
@@ -4142,17 +3575,15 @@ private func ghostBaseSettingsPageController(
         return premium
     }
 
-    let stateAndDisclosure = combineLatest(jerkgramImportRefreshStateSignal, inlineExpandedPromise.get(), aboutVisibility.get())
+    let stateAndDisclosure = combineLatest(jerkgramImportRefreshStateSignal, inlineExpandedPromise.get())
     let signal = combineLatest(
         context.sharedContext.presentationData,
         stateAndDisclosure,
-        aboutChannelSignal,
-        aboutCommunitySignal,
         performanceChanges,
         context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
     )
     |> deliverOnMainQueue
-    |> map { presentationData, stateAndInline, aboutChannelState, aboutCommunityState, _, ownPeer
+    |> map { presentationData, stateAndInline, _, ownPeer
         -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let state = stateAndInline.0
         let inlineExpanded = stateAndInline.1
@@ -4179,8 +3610,6 @@ private func ghostBaseSettingsPageController(
                 page: page,
                 isBotAccount: isBotAccount,
                 strings: presentationData.strings.jerkgram,
-                aboutChannelState: aboutChannelState,
-                aboutCommunityState: aboutCommunityState,
                 inlineExpanded: inlineExpanded,
                 dateTimeFormat: presentationData.dateTimeFormat
             ),
@@ -4198,7 +3627,6 @@ private func ghostBaseSettingsPageController(
     )
     if page == .messages { controller.alwaysSynchronous = true }
     controller.refreshSettingsOnAppearance = reloadSettings
-    controller.aboutVisibilityChanged = { visible in aboutVisibility.set(visible) }
     controller.diagnosticRoute = page == .about ? "about" : "settingsSubpage"
     sharePerformanceImpl = { [weak controller] in
         guard let root = controller?.view.window?.rootViewController else { return }
@@ -4228,20 +3656,6 @@ private func ghostBaseSettingsPageController(
             presentationData: context.sharedContext.currentPresentationData.with { $0 },
             navigationController: navigationController,
             dismissInput: { [weak controller] in controller?.view.endEditing(true) }
-        )
-    }
-
-    openAboutChannelImpl = { [weak controller] peer in
-        guard let navigationController = controller?.navigationController
-            as? NavigationController else {
-            return
-        }
-        context.sharedContext.navigateToChatController(
-            NavigateToChatControllerParams(
-                navigationController: navigationController,
-                context: context,
-                chatLocation: .peer(peer)
-            )
         )
     }
 
