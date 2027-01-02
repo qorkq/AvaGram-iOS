@@ -1645,7 +1645,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         }
         replyRecognizer.shouldBegin = { [weak self, weak replyRecognizer] in
             if let strongSelf = self, let item = strongSelf.item {
-                if strongSelf.selectionNode != nil || item.message.avaDeleted != nil {
+                if strongSelf.selectionNode != nil {
                     return false
                 }
                 // A drag the content claims for itself (a message widget's touch-action) is not a swipe.

@@ -1643,11 +1643,21 @@ extension ChatControllerImpl {
                 if canSendMessagesHere {
                     let _ = strongSelf.presentVoiceMessageDiscardAlert(action: {
                         if let message = strongSelf.chatDisplayNode.historyNode.messageInCurrentHistoryView(messageId)?._asMessage() {
+                            var archived: AvaDeletedReply?
+                            if message.avaDeleted != nil {
+                                guard strongSelf.avaCanReply(to: message),
+                                      let source = AvaDeletedReply(message: message, account: strongSelf.context.account) else {
+                                    completion(.immediate, {})
+                                    return
+                                }
+                                archived = source
+                            }
                             strongSelf.updateChatPresentationInterfaceState(animated: true, interactive: true, { $0.updatedInterfaceState({
                                 $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(
                                     messageId: message.id,
                                     quote: nil,
-                                    innerSubject: innerSubject
+                                    innerSubject: innerSubject,
+                                    avaSource: archived
                                 ))
                             }).updatedReplyMessage(message).updatedSearch(nil).updatedShowCommands(false) }, completion: { t in
                                 completion(t, {})

@@ -124,6 +124,11 @@ public final class AvaArchive: AvaArchiveAccess {
 
     public var options: AvaArchiveOptions { preferences.current }
 
+    fileprivate func replyEpoch(for owner: Account) -> UInt64? {
+        guard account === owner else { return nil }
+        return exportGeneration.with { $0 }
+    }
+
     public func setOptions(_ options: AvaArchiveOptions) {
         let previous = preferences.replace(options)
         if previous == options { return }
@@ -1180,6 +1185,44 @@ public final class AvaArchive: AvaArchiveAccess {
             }
             completion(result)
         }
+    }
+}
+
+/// A selection scoped to one composer. Neither a server draft nor a Postbox
+/// message can carry the archived source. The sender consumes it before enqueue.
+public final class AvaDeletedReply: Equatable {
+    public let message: Message
+    let record: AvaRecord
+    private let epoch: UInt64
+
+    public static func canPrepare(message: Message, account: Account) -> Bool {
+        guard let marker = message.avaDeleted, let row = marker.record, let archive = marker.archive,
+              row.key.namespace == Namespaces.Message.Cloud, row.key.number > 0,
+              message.id.namespace == Namespaces.Message.Local, message.id.id == (Int32.min &+ row.key.number),
+              message.id.peerId.toInt64() == row.key.peer, message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+              row.thread == message.threadId, row.removedAt != nil, !row.versions.isEmpty,
+              !row.viewOnce, row.chatKind != .secret, !message.isCopyProtected(),
+              archive.replyEpoch(for: account) != nil else { return false }
+        let kind = row.chatKind ?? AvaArchive.chatKind(message.id.peerId, peer: message.peers[message.id.peerId])
+        return archive.options.includes(row.key.peer, kind: kind)
+    }
+
+    public init?(message: Message, account: Account) {
+        guard Self.canPrepare(message: message, account: account), let marker = message.avaDeleted,
+              let record = marker.record, let epoch = marker.archive?.replyEpoch(for: account) else { return nil }
+        self.message = message
+        self.record = record
+        self.epoch = epoch
+    }
+
+    public func isCurrent(account: Account, peerId: PeerId) -> Bool {
+        message.id.peerId == peerId && message.avaDeleted?.archive?.replyEpoch(for: account) == epoch
+            && Self.canPrepare(message: message, account: account)
+    }
+
+    public static func == (lhs: AvaDeletedReply, rhs: AvaDeletedReply) -> Bool {
+        lhs === rhs || (lhs.message.id == rhs.message.id && lhs.message.stableVersion == rhs.message.stableVersion
+            && lhs.epoch == rhs.epoch && lhs.message.avaDeleted?.archive === rhs.message.avaDeleted?.archive)
     }
 }
 

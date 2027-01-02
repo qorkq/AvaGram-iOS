@@ -108,7 +108,7 @@ extension ChatControllerImpl {
 
     func openMessageContextMenu(message: EngineMessage, selectAll: Bool, node: ASDisplayNode, frame: CGRect, anyRecognizer: UIGestureRecognizer?, location: CGPoint?) -> Void {
         if let marker = message._asMessage().avaDeleted {
-            self.avaDeletedMenu(marker, message: message._asMessage(), at: location)
+            self.openAvaDeleted(marker, message: message._asMessage(), play: false)
             return
         }
         if self.presentationInterfaceState.interfaceState.selectionState != nil {

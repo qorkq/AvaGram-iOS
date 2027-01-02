@@ -28,7 +28,7 @@ func _internal_removePeerChat(account: Account, transaction: Transaction, mediaB
     if let peer = transaction.getPeer(peerId), jerkgramIsRetainedExcludedChat(peer) {
         jerkgramClearRetainedExcludedChat(transaction: transaction, peer: peer)
         transaction.setPeerChatInterfaceState(peerId, state: nil)
-        _internal_clearHistory(transaction: transaction, mediaBox: mediaBox, peerId: peerId, threadId: nil, namespaces: .all)
+        _internal_clearHistory(transaction: transaction, mediaBox: mediaBox, peerId: peerId, threadId: nil, namespaces: .all, claim: .none)
         transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
         transaction.removeOrderedItemListItem(collectionId: Namespaces.OrderedItemList.RecentlySearchedPeerIds, itemId: RecentPeerItemId(peerId).rawValue)
         return

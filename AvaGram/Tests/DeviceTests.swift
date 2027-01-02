@@ -84,12 +84,28 @@ struct DeviceTests {
         precondition(AvaArchiveHit.find(in: row, term: "май") == nil)
         var deleted = row
         deleted.removedAt = Date()
-        precondition(deleted.replyExcerpt(draftLength: 0) == "Юлия · В субботу")
-        precondition(deleted.replyExcerpt(draftLength: 4093) == nil)
+        let answer = "Уже еду 👋"
+        let quoted = AvaReplyText(deleted, answer: answer, limit: 4096)!
+        precondition(quoted.text == "Юлия: В субботу\n" + answer)
+        precondition(quoted.authorLength == 4 && quoted.bodyOffset == 6)
+        precondition((quoted.text as NSString).substring(from: quoted.answerOffset) == answer)
+        precondition(quoted.originalBody == 0 ..< "В субботу".utf16.count)
+        precondition(AvaReplyText(deleted, answer: String(repeating: "а", count: 4093), limit: 4096) == nil)
         deleted.versions = [AvaRevision(text: "День " + family + " конец", editedAt: 3, attachments: [])]
-        precondition(deleted.replyExcerpt(draftLength: 0, limit: 18) == "Юлия · День …")
+        precondition(AvaReplyText(deleted, answer: "", limit: 15)?.text == "Юлия: День …")
+        deleted.versions = [AvaRevision(text: "  Кто?\nЯ 🌟 ", editedAt: 4, attachments: [])]
+        let multibyte = AvaReplyText(deleted, answer: "🇷🇺", limit: 40)!
+        precondition(multibyte.text == "Юлия: Кто? Я 🌟\n🇷🇺")
+        precondition(multibyte.originalBody == 2 ..< 11)
+        deleted.versions = [AvaRevision(text: String(repeating: family, count: 210), editedAt: 5, attachments: [])]
+        let longQuote = AvaReplyText(deleted, answer: "ok", limit: 4096)!
+        precondition(longQuote.text == "Юлия: " + String(repeating: family, count: 200) + "…\nok")
+        deleted.versions = [AvaRevision(text: "", editedAt: 6, attachments: [file])]
+        precondition(AvaReplyText(deleted, answer: "ok", limit: 1024)?.text == "Юлия: 📎 " + file.kind + "\nok")
         deleted.chatKind = .secret
-        precondition(deleted.replyExcerpt(draftLength: 0) == nil)
+        precondition(AvaReplyText(deleted, answer: answer, limit: 4096) == nil)
+        precondition(AvaReplyText(row, answer: "ok", limit: 4096) == nil)
+        print("PASS • archived reply, text and media labels, UTF-16, 200 graphemes, caption limit and protected sources")
         print("PASS • word and emoji differences, UTF-16 boundaries, bounded long rewrites, old captions and filenames")
     }
 

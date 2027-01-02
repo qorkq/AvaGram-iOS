@@ -1,23 +1,68 @@
 import Foundation
 
-public extension AvaRecord {
-    /// Reserve room for the existing draft and a separator. Truncate only the
-    /// quote, on a complete grapheme, never through an emoji or a flag.
-    func replyExcerpt(draftLength: Int, limit: Int = 4096) -> String? {
-        guard !viewOnce, chatKind != .secret, removedAt != nil, !versions.isEmpty,
-              draftLength >= 0, limit > 2, draftLength < limit - 2 else { return nil }
-        let maximum = min(1024, limit - draftLength - 2)
-        let text = latest.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = text.isEmpty ? latest.attachments.map(\.kind).joined(separator: ", ") : text
-        guard !body.isEmpty else { return nil }
-        let author = sender.split(whereSeparator: \.isNewline).joined(separator: " ")
-        let quote = author.isEmpty ? body : author + " · " + body
-        if quote.utf16.count <= maximum { return quote }
-        let prefix = (quote as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: maximum - 1))
-        var count = NSMaxRange(prefix)
-        if count >= maximum { count = (quote as NSString).rangeOfComposedCharacterSequence(at: count - 1).location }
-        guard count > (author.isEmpty ? 0 : author.utf16.count + 3) else { return nil }
-        return (quote as NSString).substring(to: count) + "…"
+/// The reply header and all offsets use Telegram's UTF-16 coordinates.
+/// Only the excerpt can shrink. The outgoing message stays byte-for-byte intact.
+struct AvaReplyText: Equatable {
+    let text: String
+    let headerLength: Int
+    let authorLength: Int
+    let bodyOffset: Int
+    let originalBody: Range<Int>?
+    let answerOffset: Int
+
+    init?(_ row: AvaRecord, answer: String, limit: Int) {
+        guard row.removedAt != nil, !row.versions.isEmpty, !row.viewOnce, row.chatKind != .secret,
+              limit > 0, answer.utf16.count < limit else { return nil }
+        let separator = answer.isEmpty ? "" : "\n"
+        let available = limit - answer.utf16.count - separator.utf16.count
+        let author = row.sender.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = author.isEmpty ? "" : String(author.prefix(80)) + ": "
+        let raw = row.latest.text.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: String
+        if !trimmed.isEmpty {
+            body = trimmed
+        } else if let file = row.latest.attachments.first {
+            let label: String
+            switch file.kind {
+            case "Фото": label = "📷 Фото"
+            case "Видео": label = "📹 Видео"
+            case "Кружок": label = "📹 Кружок"
+            case "Голосовое": label = "🎤 Голосовое"
+            case "Стикер": label = (file.stickerEmoji ?? "🏷") + " Стикер"
+            case "Аудио": label = "🎵 Аудио"
+            default: label = "📎 " + (file.kind.isEmpty ? "Файл" : file.kind)
+            }
+            body = label
+        } else {
+            body = "Сообщение"
+        }
+        let space = available - prefix.utf16.count
+        guard space > 0 else { return nil }
+        let excerpt = body.prefix(200)
+        let clipped = excerpt.endIndex != body.endIndex || excerpt.utf16.count > space
+        var retained = ""
+        var remaining = space - (clipped ? 1 : 0)
+        for character in excerpt {
+            let size = character.utf16.count
+            if size > remaining { break }
+            retained.append(character)
+            remaining -= size
+        }
+        guard !retained.isEmpty else { return nil }
+        let header = prefix + retained + (clipped ? "…" : "")
+        self.text = header + separator + answer
+        self.headerLength = header.utf16.count
+        self.authorLength = prefix.isEmpty ? 0 : prefix.utf16.count - 2
+        self.bodyOffset = prefix.utf16.count
+        self.answerOffset = header.utf16.count + separator.utf16.count
+        if trimmed.isEmpty {
+            self.originalBody = nil
+        } else {
+            let offset = (raw as NSString).range(of: trimmed, options: .literal).location
+            self.originalBody = offset ..< (offset + retained.utf16.count)
+        }
     }
 }
 

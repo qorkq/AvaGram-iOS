@@ -480,7 +480,15 @@ func updateChatPresentationInterfaceStateImpl(
         }
     }
     
-    if let replyMessageId = updatedChatPresentationInterfaceState.interfaceState.replyMessageSubject?.messageId {
+    if let archived = updatedChatPresentationInterfaceState.interfaceState.replyMessageSubject?.avaSource {
+        // A projected row deliberately has no Postbox record. Looking it up
+        // there would immediately close the accessory and clear the selection.
+        if selfController.replyMessageState?.0 != archived.message.id {
+            selfController.replyMessageState?.1.dispose()
+            selfController.replyMessageState = (archived.message.id, MetaDisposable())
+        }
+        updatedChatPresentationInterfaceState = updatedChatPresentationInterfaceState.updatedReplyMessage(archived.message)
+    } else if let replyMessageId = updatedChatPresentationInterfaceState.interfaceState.replyMessageSubject?.messageId {
         if selfController.replyMessageState?.0 != replyMessageId {
             selfController.replyMessageState?.1.dispose()
             updatedChatPresentationInterfaceState = updatedChatPresentationInterfaceState.updatedReplyMessage(nil)

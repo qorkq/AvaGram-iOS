@@ -153,11 +153,14 @@ public struct EngineMessageReplyQuote: Codable, Equatable {
 }
 
 public struct EngineMessageReplySubject: Codable, Equatable {
+    private enum CodingKeys: String, CodingKey { case messageId, quote, innerSubject }
+    public var avaSource: AvaDeletedReply? = nil
     public var messageId: EngineMessage.Id
     public var quote: EngineMessageReplyQuote?
     public var innerSubject: EngineMessageReplyInnerSubject?
     
-    public init(messageId: EngineMessage.Id, quote: EngineMessageReplyQuote?, innerSubject: EngineMessageReplyInnerSubject?) {
+    public init(messageId: EngineMessage.Id, quote: EngineMessageReplyQuote?, innerSubject: EngineMessageReplyInnerSubject?, avaSource: AvaDeletedReply? = nil) {
+        self.avaSource = avaSource
         self.messageId = messageId
         self.quote = quote
         self.innerSubject = innerSubject
@@ -2728,7 +2731,76 @@ public func resendMessages(account: Account, messageIds: [MessageId]) -> Signal<
     }
 }
 
+/// Resolve the projected ID before any reply attribute, thread lookup or cloud
+/// request is built. Keep the user's attachment and never attach archived bytes.
+func avaResolveArchivedReplies(_ messages: [(Bool, EnqueueMessage)], account: Account, peerId: PeerId,
+                               transaction: Transaction) -> [(Bool, EnqueueMessage)]? {
+    guard messages.contains(where: {
+        if case let .message(_, _, _, _, _, reply, _, _, _, _) = $0.1 { return reply?.avaSource != nil }
+        return false
+    }) else { return messages }
+    let config = transaction.getPreferencesEntry(key: PreferencesKeys.appConfiguration)?.get(AppConfiguration.self) ?? .defaultValue
+    let premium = (transaction.getPeer(account.peerId) as? TelegramUser)?.flags.contains(.isPremium) ?? false
+    let limits = UserLimitsConfiguration(appConfiguration: config, isPremium: premium)
+    var quoted = Set<MessageId>()
+    var output: [(Bool, EnqueueMessage)] = []
+    output.reserveCapacity(messages.count)
+    for (transformed, original) in messages {
+        guard case let .message(text, attributes, stickers, media, thread, subject, story, group, correlation, packs) = original,
+              let subject, let source = subject.avaSource else {
+            output.append((transformed, original))
+            continue
+        }
+        guard source.isCurrent(account: account, peerId: peerId), source.message.id == subject.messageId,
+              thread == nil || source.record.thread == nil || thread == source.record.thread else { return nil }
+        // The text composer can split a long reply and the picker can set
+        // the same reply subject on every photo of an album.
+        guard quoted.insert(subject.messageId).inserted else {
+            output.append((transformed, original.withUpdatedReplyToMessageId(nil)))
+            continue
+        }
+        let limit = Int(media == nil ? limits.maxMessageLength : limits.maxCaptionLength)
+        guard let quote = AvaReplyText(source.record, answer: text, limit: limit) else { return nil }
+        var entities: [MessageTextEntity] = [
+            MessageTextEntity(range: 0 ..< quote.headerLength, type: .BlockQuote(isCollapsed: false))
+        ]
+        if quote.authorLength > 0 {
+            let nameRange = 0 ..< quote.authorLength
+            if let author = source.message.author as? TelegramUser, author.id != account.peerId,
+               author.id.toInt64() == source.record.authorId, apiInputUser(author) != nil {
+                entities.append(MessageTextEntity(range: nameRange, type: .TextMention(peerId: author.id)))
+            } else {
+                entities.append(MessageTextEntity(range: nameRange, type: .Bold))
+            }
+        }
+        if let range = quote.originalBody, source.message.text == source.record.latest.text {
+            let originalEntities = ghostBaseOriginalPortableEntities(source: source.message).filter {
+                range.lowerBound <= $0.range.lowerBound && $0.range.upperBound <= range.upperBound
+            }
+            entities.append(contentsOf: ghostBaseShiftEntities(originalEntities, by: quote.bodyOffset - range.lowerBound))
+        }
+        var outgoing: [MessageAttribute] = []
+        for attribute in attributes {
+            if let textEntities = attribute as? TextEntitiesMessageAttribute {
+                entities.append(contentsOf: ghostBaseShiftEntities(textEntities.entities, by: quote.answerOffset))
+            } else if !(attribute is ReplyMessageAttribute) {
+                outgoing.append(attribute)
+            }
+        }
+        outgoing.append(TextEntitiesMessageAttribute(entities: entities))
+        let result = EnqueueMessage.message(text: quote.text, attributes: outgoing, inlineStickers: stickers,
+            mediaReference: media, threadId: thread, replyToMessageId: nil, replyToStoryId: story,
+            localGroupingKey: group, correlationId: correlation, bubbleUpEmojiOrStickersets: packs)
+        output.append((transformed, result))
+    }
+    return output
+}
+
 func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId, messages: [(Bool, EnqueueMessage)], disableAutoremove: Bool = false, transformGroupingKeysWithPeerId: Bool = false) -> [MessageId?] {
+    guard let messages = avaResolveArchivedReplies(messages, account: account, peerId: peerId, transaction: transaction) else {
+        account.stateManager.jerkgramDisplayPortableCopyFailure(text: "Не удалось добавить цитату. Сократите ответ или выберите сообщение заново.")
+        return Array<MessageId?>(repeating: nil, count: messages.count)
+    }
     // All callers, including share/forward pickers, must respect the retained target boundary.
     if jerkgramIsRetainedExcludedChat(transaction.getPeer(peerId)) {
         return Array<MessageId?>(repeating: nil, count: messages.count)
