@@ -85,7 +85,7 @@ for i in {1..100}; do if grep -q 'Recording started' "$work/record.log"; then br
 cat "$work/record.log"
 xcrun simctl launch "$device" "$bundle"
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
-for i in {1..95}; do
+for i in {1..240}; do
   if test -f "$data/Documents/qa-ok" || test -f "$data/Documents/qa-failed"; then break; fi
   sleep 1
 done

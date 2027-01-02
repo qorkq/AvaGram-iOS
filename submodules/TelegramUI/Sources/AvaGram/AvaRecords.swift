@@ -172,7 +172,7 @@ final class AvaRecordList: UITableViewController, UISearchResultsUpdating {
         data.textProperties.numberOfLines = 2
         let context = hit.revision < row.versions.count - 1 ? "Версия \(hit.revision + 1) из \(row.versions.count) · " : ""
         data.secondaryText = [context + (hit.file ?? hit.excerpt ?? version.text), labels.joined(separator: ", "), date].filter { !$0.isEmpty }.joined(separator: "\n")
-        data.secondaryTextProperties.numberOfLines = 4
+        data.secondaryTextProperties.numberOfLines = hit.excerpt != nil || hit.file != nil ? 7 : 4
         data.secondaryTextProperties.color = .secondaryLabel
         data.image = UIImage(systemName: row.viewOnce ? "1.circle" : row.removedAt != nil ? "trash" : row.isEdited ? "pencil.circle" : "bubble.left")
         data.imageProperties.tintColor = row.removedAt != nil ? .systemOrange : .systemBlue

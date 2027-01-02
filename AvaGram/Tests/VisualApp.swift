@@ -93,9 +93,9 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         }
         // Space steps relative to the preceding UI action. On first boot a
         // blocked main thread must not execute several queued taps at once.
-        var steps: [(time: Double, waitForDismissal: Bool, action: () -> Void)] = []
-        func step(_ time: Double, afterDismissal: Bool = false, _ action: @escaping () -> Void) {
-            steps.append((time, afterDismissal, action))
+        var steps: [(time: Double, waitForDismissal: Bool, waitForServer: Bool, action: () -> Void)] = []
+        func step(_ time: Double, afterDismissal: Bool = false, afterServer: Bool = false, _ action: @escaping () -> Void) {
+            steps.append((time, afterDismissal, afterServer, action))
         }
         note("launch")
         step(1.4) {
@@ -282,19 +282,19 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             typeAddress("other.example.org", focus: true)
         }
         step(43.1) { enter(navigation.topViewController as? AvaCallServerController, 0, 1, "verify while editing") }
-        step(44.85) {
+        step(44.85, afterServer: true) {
             guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostError",
                   AvaWire.host == AvaWire.defaultHost else { note("untrusted domain", failure: true); return }
             window.overrideUserInterfaceStyle = .dark
         }
         step(45.7) { testAddress(" HTTPS://Next.Example.ORG/ ") }
-        step(47.95) {
+        step(47.95, afterServer: true) {
             guard serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostSuccess",
                   serverRow(2, 0) != nil, AvaWire.host == "next.example.org" else { note("domain switch", failure: true); return }
             note("new host saved")
             enter(navigation.topViewController as? AvaCallServerController, 2, 0, "restore domain")
         }
-        step(50.2) {
+        step(50.2, afterServer: true) {
             guard AvaWire.host == AvaWire.defaultHost, serverRow(1, 0)?.accessibilityIdentifier == "AvaCall.hostSuccess",
                   serverRow(2, 0) == nil else { note("reset server", failure: true); return }
             window.overrideUserInterfaceStyle = .light
@@ -376,7 +376,12 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             func perform(_ attempts: Int) {
                 // A slow simulator may need several seconds for the initial
                 // call presentation. Start the next step only after dismissal.
-                if current.waitForDismissal && navigation.presentedViewController != nil && attempts < 80 {
+                // The first keyboard activation can block the simulator for
+                // longer than the entire fake transport round trip. Wait for
+                // the row, then check its exact outcome in the test itself.
+                let dismissing = current.waitForDismissal && navigation.presentedViewController != nil
+                let checking = current.waitForServer && serverRow(1, 0) == nil
+                if (dismissing || checking) && attempts < 120 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { perform(attempts + 1) }
                     return
                 }

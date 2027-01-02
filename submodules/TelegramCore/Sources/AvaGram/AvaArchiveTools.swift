@@ -39,8 +39,19 @@ public struct AvaArchiveHit: Sendable {
             let item = record.versions[index]
             if let match = item.text.range(of: term, options: options) {
                 let text = item.text
-                let start = text.index(match.lowerBound, offsetBy: -32, limitedBy: text.startIndex) ?? text.startIndex
-                let end = text.index(match.upperBound, offsetBy: 66, limitedBy: text.endIndex) ?? text.endIndex
+                // Include a close sentence boundary instead of hiding one or
+                // two letters of the first word behind an ellipsis.
+                var start = text.index(match.lowerBound, offsetBy: -32, limitedBy: text.startIndex) ?? text.startIndex
+                var end = text.index(match.upperBound, offsetBy: 66, limitedBy: text.endIndex) ?? text.endIndex
+                for _ in 0 ..< 12 where start > text.startIndex {
+                    let previous = text.index(before: start)
+                    if text[previous].isWhitespace { break }
+                    start = previous
+                }
+                for _ in 0 ..< 12 where end < text.endIndex {
+                    if text[end].isWhitespace { break }
+                    end = text.index(after: end)
+                }
                 let excerpt = (start == text.startIndex ? "" : "…") +
                     text[start ..< end].split(whereSeparator: \.isWhitespace).joined(separator: " ") +
                     (end == text.endIndex ? "" : "…")
