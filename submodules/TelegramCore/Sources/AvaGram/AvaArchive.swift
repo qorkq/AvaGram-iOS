@@ -824,7 +824,7 @@ public final class AvaArchive: AvaArchiveAccess {
             }))
             task.add(fetchedMediaResource(mediaBox: box, userLocation: .peer(job.peer), userContentType: job.contentType,
                                           reference: job.reference).start(error: { _ in finish(nil) }))
-            queue.asyncAfter(deadline: .now() + 90) { finish(nil) }
+            queue.asyncAfter(deadline: .now() + Double(AvaLiveRules.current[.downloadTimeout])) { finish(nil) }
         }
     }
 
@@ -861,7 +861,7 @@ public final class AvaArchive: AvaArchiveAccess {
         }
         guard !notificationPending else { return }
         notificationPending = true
-        queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+        queue.asyncAfter(deadline: .now() + .milliseconds(AvaLiveRules.current[.archiveRefreshMillis])) { [weak self] in
             guard let self, self.notificationPending else { return }
             self.notificationPending = false
             DispatchQueue.main.async { NotificationCenter.default.post(name: .avaArchiveChanged, object: self) }
@@ -1193,6 +1193,8 @@ public final class AvaArchive: AvaArchiveAccess {
 public final class AvaDeletedReply: Equatable {
     public let message: Message
     let record: AvaRecord
+    // Freeze the selected format while the user is composing this reply.
+    let rules = AvaLiveRules.current
     private let epoch: UInt64
 
     public static func canPrepare(message: Message, account: Account) -> Bool {

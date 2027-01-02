@@ -10,14 +10,15 @@ struct AvaReplyText: Equatable {
     let originalBody: Range<Int>?
     let answerOffset: Int
 
-    init?(_ row: AvaRecord, answer: String, limit: Int) {
+    init?(_ row: AvaRecord, answer: String, limit: Int, rules: AvaLiveRules = .current) {
         guard row.removedAt != nil, !row.versions.isEmpty, !row.viewOnce, row.chatKind != .secret,
               limit > 0, answer.utf16.count < limit else { return nil }
         let separator = answer.isEmpty ? "" : "\n"
         let available = limit - answer.utf16.count - separator.utf16.count
         let author = row.sender.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = author.isEmpty ? "" : String(author.prefix(80)) + ": "
+        let name = rules[.quoteAuthorStyle] == 0 ? "" : String(author.prefix(rules[.quoteAuthorCharacters]))
+        let prefix = name.isEmpty ? "" : name + [": ", " · ", " — "][rules[.quoteDivider]]
         let raw = row.latest.text.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let body: String
@@ -34,13 +35,13 @@ struct AvaReplyText: Equatable {
             case "Аудио": label = "🎵 Аудио"
             default: label = "📎 " + (file.kind.isEmpty ? "Файл" : file.kind)
             }
-            body = label
+            body = rules[.quoteMediaIcons] == 1 ? label : String(label.drop(while: { !$0.isWhitespace }).dropFirst())
         } else {
             body = "Сообщение"
         }
         let space = available - prefix.utf16.count
         guard space > 0 else { return nil }
-        let excerpt = body.prefix(200)
+        let excerpt = body.prefix(rules[.quoteCharacters])
         let clipped = excerpt.endIndex != body.endIndex || excerpt.utf16.count > space
         var retained = ""
         var remaining = space - (clipped ? 1 : 0)
@@ -54,7 +55,7 @@ struct AvaReplyText: Equatable {
         let header = prefix + retained + (clipped ? "…" : "")
         self.text = header + separator + answer
         self.headerLength = header.utf16.count
-        self.authorLength = prefix.isEmpty ? 0 : prefix.utf16.count - 2
+        self.authorLength = name.utf16.count
         self.bodyOffset = prefix.utf16.count
         self.answerOffset = header.utf16.count + separator.utf16.count
         if trimmed.isEmpty {
@@ -86,8 +87,9 @@ public struct AvaArchiveHit: Sendable {
                 let text = item.text
                 // Include a close sentence boundary instead of hiding one or
                 // two letters of the first word behind an ellipsis.
-                var start = text.index(match.lowerBound, offsetBy: -32, limitedBy: text.startIndex) ?? text.startIndex
-                var end = text.index(match.upperBound, offsetBy: 66, limitedBy: text.endIndex) ?? text.endIndex
+                let rules = AvaLiveRules.current
+                var start = text.index(match.lowerBound, offsetBy: -rules[.archiveBefore], limitedBy: text.startIndex) ?? text.startIndex
+                var end = text.index(match.upperBound, offsetBy: rules[.archiveAfter], limitedBy: text.endIndex) ?? text.endIndex
                 for _ in 0 ..< 12 where start > text.startIndex {
                     let previous = text.index(before: start)
                     if text[previous].isWhitespace { break }

@@ -68,6 +68,18 @@ class CacheTests(unittest.TestCase):
         self.put(output(proof + b".ir", blob), "ac")
         self.assertEqual(cache.stage(self.root, self.dest)[0], 5)
 
+    def test_proof_checks_and_generated_c_require_exact_paths(self):
+        blob = self.put(b"checked").read_bytes()
+        base = b"bazel-out/ios_arm64-opt/bin/submodules/TelegramCore/SyncCore/"
+        for name in (b"SyncCoreProofsCheck.stamp", b"ModelProofsCheck.stamp", b"Unrelated.stamp",
+                     b"Tmp/ModelProofsCheck.stamp", b"Build.c", b"../ModelProofsCheck.stamp"):
+            self.put(output(base + name, blob), "ac")
+        proof = base + b"Model/Foo"
+        self.put(b"".join(output(proof + suffix, blob) for suffix in (b".c", b".olean", b".ilean")), "ac")
+        self.put(output(proof + b".c", blob) + output(proof + b".olean", blob), "ac")
+        self.put(output(b"bazel-out/cfg/bin/ModelProofsCheck.stamp", blob), "ac")
+        self.assertEqual(cache.stage(self.root, self.dest)[0], 3)
+
     def test_implicit_empty_streams(self):
         blob = self.put(b"object")
         empty = field(1, hashlib.sha256(b"").hexdigest().encode())

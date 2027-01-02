@@ -62,14 +62,14 @@ struct AvaDownloadQueue<Request: AvaDownloadRequest> {
             let index = pending.firstIndex(where: { !$0.opened }) ?? pending.endIndex
             pending.insert(job, at: index)
         } else {
-            guard pending.count < 50 else { return false }
+            guard pending.count < AvaLiveRules.current[.downloadQueue] else { return false }
             pending.append(job)
         }
         return true
     }
 
     mutating func startNext() -> Request? {
-        guard let next = pending.first, running.count < (next.opened ? 3 : 2) else { return nil }
+        guard let next = pending.first, running.count < (next.opened ? 3 : AvaLiveRules.current[.backgroundDownloads]) else { return nil }
         pending.removeFirst()
         running[next.tag] = next
         return next

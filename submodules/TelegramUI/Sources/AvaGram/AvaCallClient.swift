@@ -106,6 +106,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         nc.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(wake), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         restore()
+        if UIApplication.shared.applicationState == .active { AvaLiveUpdates.shared.activate() }
         connect()
     }
 
@@ -125,6 +126,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     @objc private func wake() {
         foreground = true
         restore()
+        AvaLiveUpdates.shared.activate()
         connect()
         resumeCall()
     }
@@ -146,6 +148,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
 
     @objc private func background() {
         foreground = false
+        AvaLiveUpdates.shared.pause()
         if live == nil { disconnect() }
     }
 
@@ -203,6 +206,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
             device = value
         }
         AvaWire.selectHost(host)
+        AvaLiveUpdates.shared.activate()
         pushAvailable = false
         alertsEnabled = false
         retries = 0
@@ -348,7 +352,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
         let work = DispatchWorkItem { [weak self] in self?.connect() }
         retries += 1
         reconnect = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + min(20, pow(2.0, Double(min(5, retries)))), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(Double(AvaLiveRules.current[.reconnectCapSeconds]), pow(2.0, Double(min(6, retries)))), execute: work)
     }
 
     private func listen(_ task: URLSessionWebSocketTask) {
@@ -635,7 +639,7 @@ final class AvaCallClient: NSObject, CXProviderDelegate {
     }
 
     private func scheduleTimeout(_ call: Call) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 46) { [weak self, weak call] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(AvaLiveRules.current[.callAlertSeconds])) { [weak self, weak call] in
             if let self, let call, self.live === call, !call.accepted {
                 self.finish("Нет ответа", tellPeer: true, reason: .unanswered)
             }

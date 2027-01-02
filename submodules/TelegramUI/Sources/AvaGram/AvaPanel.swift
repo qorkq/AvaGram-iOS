@@ -30,7 +30,7 @@ final class AvaPanel: UITableViewController {
         var name: String?
     }
     private enum Item {
-        case connect, server, myLink, alerts, pair, voice, video, unpair, archive, archiveAll, enabled, chat, inline
+        case connect, server, updates, catalog, myLink, alerts, pair, voice, video, unpair, archive, archiveAll, enabled, chat, inline
         case rules, chatRules, exceptions, privacy, ghost, lock, lifetime, capacity, usage, clear
     }
     private struct Section {
@@ -71,6 +71,7 @@ final class AvaPanel: UITableViewController {
         center.addObserver(self, selector: #selector(cover), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(uncover), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(leave), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(rebuild), name: AvaLiveUpdates.changed, object: nil)
         calls.start()
         calls.connect()
         rebuild()
@@ -194,6 +195,14 @@ final class AvaPanel: UITableViewController {
             Section(title: "Приватность", footer: "Настройки сохраняются отдельно для каждого аккаунта на этом устройстве.", rows: [.ghost, .privacy, .lock]),
             Section(title: "Хранилище", footer: "Архив зашифрован и исключён из резервной копии. До 20 000 сообщений и 20 версий каждого. Сохранённые вручную фото не входят в лимиты. Полная очистка удалит и их.", rows: [.lifetime, .capacity, .usage, .clear])
         ]
+        switch AvaLiveRules.current[.sectionsOrder] {
+        case 1: sections.swapAt(0, 1)
+        case 2: sections.insert(sections.remove(at: 2), at: 0)
+        default: break
+        }
+        if chat == nil {
+            sections.append(Section(title: "Обновления", footer: "Меняются оформление и работа встроенных функций. Переписка и личные настройки остаются на iPhone.", rows: AvaLiveRules.current.groups.isEmpty ? [.updates] : [.catalog, .updates]))
+        }
         tableView.reloadData()
     }
 
@@ -233,6 +242,8 @@ final class AvaPanel: UITableViewController {
         switch item {
         case .connect: set(loading ? "Подключение…" : "Подключить устройство", "key.fill", AvaWire.host)
         case .server: set("Сервер AvaCall", "network", AvaWire.host)
+        case .catalog: set("Возможности AvaGram", "slider.horizontal.3", "Цитаты, оформление, загрузки и звонки")
+        case .updates: set("Обновления AvaGram", "arrow.triangle.2.circlepath", AvaLiveUpdates.shared.status)
         case .alerts: set("Входящие при закрытом приложении", "bell.badge.fill", calls.alertsEnabled ? "Уведомления подключены" : "Через значок AvaCall на экране «Домой»")
         case .myLink: set("Скопировать мою ссылку", "link", calls.localContact?.id)
         case .pair: set("Добавить собеседника", "person.badge.plus")
@@ -286,6 +297,36 @@ final class AvaPanel: UITableViewController {
         if item == .lock && !value {
             avaConfirm("Отключить проверку?", detail: "Любой, у кого есть доступ к разблокированному iPhone и приложению, сможет открыть архив.", button: "Отключить", destructive: true, cancelled: { cancel() }, action: commit)
         } else { commit() }
+    }
+
+    private func showUpdates() {
+        let updates = AvaLiveUpdates.shared
+        let store = AvaRuleStore.shared
+        let rules = store.current
+        var lines = [updates.status]
+        if store.configured {
+            if let result = updates.lastResult { lines.append(result) }
+            if !rules.note.isEmpty { lines.append(rules.note) }
+            if store.enabled {
+                lines.append("Сервер " + AvaWire.host + ". Проверка при открытии и каждые " + String(rules[.refreshMinutes]) + " мин в приложении.")
+                lines.append("Цитаты до " + String(rules[.quoteCharacters]) + " символов. Непрозрачность удалённых сообщений " + String(rules[.deletedOpacity]) + "%.")
+            }
+            lines.append("После отключения действуют встроенные значения. Архив и личные настройки не меняются.")
+        } else {
+            lines.append("В этой сборке нет открытого ключа обновлений. Действуют встроенные значения.")
+        }
+        let alert = UIAlertController(title: "Обновления AvaGram", message: lines.joined(separator: "\n\n"), preferredStyle: .alert)
+        if store.configured {
+            if store.enabled {
+                alert.addAction(UIAlertAction(title: "Проверить сейчас", style: .default) { _ in updates.check(manual: true) })
+            }
+            let enabled = store.enabled
+            alert.addAction(UIAlertAction(title: enabled ? "Вернуть встроенные" : "Включить обновления", style: .default) { _ in
+                updates.setEnabled(!enabled)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
+        (navigationController?.topViewController ?? self).present(alert, animated: true)
     }
 
     private func configureAlerts() {
@@ -390,9 +431,22 @@ final class AvaPanel: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         guard authenticated else { return }
         let item = sections[indexPath.section].rows[indexPath.row]
+        performItem(item, source: tableView.cellForRow(at: indexPath))
+    }
+
+    private func performItem(_ item: Item, source: UIView?) {
+        guard authenticated else { return }
         switch item {
+        case .catalog:
+            let controller = AvaLiveMenu { [weak self] action in
+                let targets: [String: Item] = ["archive": .archiveAll, "downloads": .rules, "exceptions": .exceptions,
+                    "storage": .usage, "privacy": .privacy, "ghost": .ghost, "server": .server, "updates": .updates]
+                if let target = targets[action] { self?.performItem(target, source: nil) }
+            }
+            navigationController?.pushViewController(controller, animated: true)
         case .connect: prompt(enrolling: true)
         case .server: navigationController?.pushViewController(AvaCallServerController(), animated: true)
+        case .updates: showUpdates()
         case .alerts: configureAlerts()
         case .myLink:
             if let contact = calls.localContact {
@@ -429,7 +483,7 @@ final class AvaPanel: UITableViewController {
                 self?.onUpdate()
             })
             navigationController?.pushViewController(controller, animated: true)
-        case .capacity, .lifetime: choose(item, source: tableView.cellForRow(at: indexPath))
+        case .capacity, .lifetime: choose(item, source: source)
         case .usage:
             navigationController?.pushViewController(AvaStorageController(archive: archive, peer: chat?.peer), animated: true)
         case .clear:

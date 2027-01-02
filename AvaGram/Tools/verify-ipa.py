@@ -69,7 +69,7 @@ with zipfile.ZipFile(src) as z, tempfile.TemporaryDirectory() as work:
         # user's host instead of the placeholder did not use this workflow.
         from personalize import SERVER_PROOF_BUILD, validate
         assert isinstance(local, dict)
-        assert validate(str(local.get("AppId")), local.get("AppHash"), local.get("CallHost"), local.get("CallServerKey")) == local
+        assert validate(str(local.get("AppId")), local.get("AppHash"), local.get("CallHost"), local.get("CallServerKey"), local.get("RulesPublicKey")) == local
         if int(info["CFBundleVersion"]) >= SERVER_PROOF_BUILD:
             assert local.get("CallServerKey"), "Missing AvaCall deployment public key"
         assert b"calls.example.invalid" in raw
@@ -79,6 +79,9 @@ with zipfile.ZipFile(src) as z, tempfile.TemporaryDirectory() as work:
     assert b"AvaSimulatorChat" not in raw
     [core] = [f for f in files if re.fullmatch(re.escape(fw) + r"TelegramCore(?:Framework)?\.framework/TelegramCore(?:Framework)?", f)]
     assert b"AvaSimulatorChat" not in z.read(core)
+    if local and "RulesPublicKey" in local:
+        assert b"RulesPublicKey" in z.read(core)
+        assert any(b"/avagram/v1.json" in z.read(exe) for exe in executables), "Missing rules reader"
     print("Verified", info["CFBundleDisplayName"], info["CFBundleShortVersionString"], info["CFBundleVersion"], "for iPhone")
 dest.mkdir(exist_ok=True, parents=True)
 result = dest / "AvaGram-unsigned.ipa"

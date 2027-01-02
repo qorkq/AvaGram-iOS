@@ -27,6 +27,7 @@ PRODUCT = "Payload/Telegram.app/"
 INFO = PRODUCT + "Info.plist"
 TEMPLATE = "AvaGram-unsigned.ipa"
 SERVER_PROOF_BUILD = 80214
+LIVE_RULES_BUILD = 80231
 
 
 class SetupError(Exception):
@@ -46,7 +47,7 @@ def digest(source):
     return check.hexdigest()
 
 
-def validate(api_id, api_hash, host, server_key=None):
+def validate(api_id, api_hash, host, server_key=None, rules_key=None):
     require(isinstance(api_id, str) and re.fullmatch(r"[1-9][0-9]{0,9}", api_id)
             and 1 < int(api_id) < 2**31, "Проверьте API_ID приложения Telegram.")
     require(isinstance(api_hash, str) and re.fullmatch(r"[0-9A-Fa-f]{32}", api_hash)
@@ -60,6 +61,11 @@ def validate(api_id, api_hash, host, server_key=None):
                 and base64.urlsafe_b64encode(base64.urlsafe_b64decode(server_key + "=")).decode().rstrip("=") == server_key,
                 "Проверьте открытый ключ сервера AvaCall.")
         result["CallServerKey"] = server_key
+    if rules_key is not None:
+        require(isinstance(rules_key, str) and re.fullmatch(r"[a-zA-Z0-9+/]{43}=", rules_key)
+                and base64.b64encode(base64.b64decode(rules_key, validate=True)).decode() == rules_key,
+                "Проверьте открытый ключ обновлений AvaGram.")
+        result["RulesPublicKey"] = rules_key
     return result
 
 
@@ -172,7 +178,7 @@ def rewrite_ids(value, bundle):
 def personalize(source, checksum, directory, settings, bundle=LOCAL_BUNDLE):
     require(re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", bundle) and len(bundle) <= 155,
             "Некорректный идентификатор приложения.")
-    valid = validate(str(settings.get("AppId")), settings.get("AppHash"), settings.get("CallHost"), settings.get("CallServerKey"))
+    valid = validate(str(settings.get("AppId")), settings.get("AppHash"), settings.get("CallHost"), settings.get("CallServerKey"), settings.get("RulesPublicKey"))
     info = rewrite_ids(verify_template(source, checksum), bundle)
     info["AvaGramLocal"] = valid
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -245,6 +251,11 @@ def main():
         # can be inlined by the compiler, so use the verified build number.
         if int(info["CFBundleVersion"]) >= SERVER_PROOF_BUILD:
             settings["CallServerKey"] = server_key(args.keys)
+        rules_key = args.keys / "avarules.pub"
+        if int(info["CFBundleVersion"]) >= LIVE_RULES_BUILD and rules_key.exists():
+            require(rules_key.is_file() and not rules_key.is_symlink() and rules_key.stat().st_size <= 48,
+                    "Проверьте файл avarules.pub.")
+            settings["RulesPublicKey"] = rules_key.read_text(encoding="ascii").strip()
         result = personalize(source, sums, args.output, settings, args.bundle)
     print("Проверенный IPA для подписи:", result)
     print("SHA-256", digest(result))

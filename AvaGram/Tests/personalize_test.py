@@ -107,6 +107,16 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(app.SetupError):
             app.verify_template(self.source, self.sums)
 
+    def test_public_rules_key(self):
+        pin = "A" * 42 + "E="
+        settings = app.validate("412345", "a" * 32, "calls.example.org", rules_key=pin)
+        result = app.personalize(self.source, self.sums, self.root / "signed-rules", settings)
+        with zipfile.ZipFile(result) as image:
+            self.assertEqual(plistlib.loads(image.read(app.INFO))["AvaGramLocal"]["RulesPublicKey"], pin)
+        for bad in (pin[:-1], pin + "=", pin[:-2] + "F=", 1):
+            with self.assertRaises(app.SetupError):
+                app.validate("412345", "a" * 32, "calls.example.org", rules_key=bad)
+
     def test_cms_and_command(self):
         key = self.root / "recipient.key"
         cert = self.root / "recipient.pem"

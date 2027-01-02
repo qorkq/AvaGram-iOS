@@ -10,6 +10,7 @@ func rejects(_ label: String, _ evaluate: () throws -> Void) throws {
 @main
 struct DeviceTests {
     static func main() throws {
+        try liveRules()
         try extras()
         try archive()
         try archivedRoundVideo()
@@ -33,6 +34,91 @@ struct DeviceTests {
         try wire()
         ringback()
         print("PASS • encrypted archive, media, versioning, retention and signed calls")
+    }
+
+    static func liveRules() throws {
+        let suite = "AvaGram.tests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let privateKey = Curve25519.Signing.PrivateKey()
+        let pin = privateKey.publicKey.rawRepresentation
+        var now: Int64 = 1_798_500_000
+        let originalTime = now
+        let store = AvaRuleStore(key: pin, build: 80231, defaults: preferences, clock: { now })
+        let group: [[String: Any]] = [["title": "Цитаты", "footer": "На этом iPhone", "items": [
+            ["action": "preset", "title": "Короткие", "detail": "", "values": ["quoteCharacters": 64, "quoteCollapsed": 1]],
+            ["action": "control", "key": "quoteCharacters", "title": "Длина", "detail": "", "choices": [64, 200]],
+            ["action": "archive", "title": "Архив", "detail": ""]
+        ]]]
+        func sign(_ revision: Int, _ changes: [String: Any] = [:]) throws -> Data {
+            var object: [String: Any] = ["schema": 1, "revision": revision, "minimumBuild": 80231, "maximumBuild": 89999,
+                "issuedAt": originalTime - 60, "expiresAt": originalTime + 3600, "note": "Новое оформление", "groups": group,
+                "settings": ["quoteCharacters": 45, "quoteDivider": 2, "quoteAuthorStyle": 1,
+                             "ringbackPauseMillis": 1400, "ringbackTone": 2, "futureOption": 4]]
+            object.merge(changes) { _, rhs in rhs }
+            let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            let signature = try privateKey.signature(for: Data("AvaGram/rules/v1\n".utf8) + payload)
+            return try JSONEncoder().encode(["payload": payload, "signature": signature])
+        }
+        let v1 = try sign(1)
+        precondition(store.enabled && store.current == .builtIn)
+        precondition(store.accept(v1) == .updated && store.accept(v1) == .unchanged)
+        let active = store.current
+        precondition(active.revision == 1 && active.groups[0].items.count == 3 && active[.quoteCharacters] == 45)
+        precondition(active[.deletedOpacity] == 82 && active[.quoteDivider] == 2)
+        precondition(AvaRingback.makeWave(rules: active).count == 44 + 2 * 16000 * 24 / 10)
+        let sample = AvaRecord(key: AvaMessageKey(peer: 5, namespace: 0, number: 2), chat: "Дом", sender: "Юлия",
+            sentAt: 1, group: nil, viewOnce: false,
+            versions: [AvaRevision(text: String(repeating: "☀️", count: 60), editedAt: 1, attachments: [])],
+            removedAt: Date(), capturedAt: Date())
+        let quote = AvaReplyText(sample, answer: "Да", limit: 4096, rules: active)!
+        precondition(quote.authorLength == "Юлия".utf16.count && quote.text == "Юлия — " + String(repeating: "☀️", count: 45) + "…\nДа")
+        let foreign = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        precondition(AvaLiveRules.verify(v1, key: foreign, build: 80231, now: now) == nil)
+        precondition(AvaLiveRules.verify(v1, key: pin, build: 80230, now: now) == nil)
+        precondition(AvaLiveRules.verify(v1, key: pin, build: 90000, now: now) == nil)
+        precondition(AvaLiveRules.verify(v1, key: pin, build: 80231, now: now - 600) == nil)
+        var corrupted = try JSONDecoder().decode([String: Data].self, from: v1)
+        corrupted["payload"]![7] ^= 1
+        let damaged = try JSONEncoder().encode(corrupted)
+        precondition(store.accept(damaged) == .rejected && store.accept(Data(repeating: 0, count: 16_385)) == .rejected)
+        for change: [String: Any] in [
+            ["schema": 2], ["revision": 0], ["note": "bad\nlink"], ["expiresAt": originalTime + 181 * 86400],
+            ["settings": ["deletedOpacity": 101]], ["settings": ["quoteAuthorStyle": -1]],
+            ["settings": ["refreshMinutes": 0]], ["settings": ["quoteCollapsed": 9]],
+            ["groups": [["title": "x", "footer": "", "items": [["action": "clear", "title": "x", "detail": ""]]]]],
+            ["groups": [["title": "x", "footer": "", "items": [["action": "preset", "title": "x", "detail": "", "values": ["ghost": 1]]]]]],
+            ["groups": [["title": "x", "footer": "", "items": [["action": "control", "title": "x", "detail": "", "key": "quoteCharacters", "choices": [20, 200]]]]]]
+        ] {
+            let bad = try sign(2, change)
+            precondition(store.accept(bad) == .rejected && store.current == active)
+        }
+        let clash = try sign(1, ["note": "Другая версия"])
+        precondition(store.accept(clash) == .rejected)
+        let preset = active.groups[0].items[0].preset
+        precondition(store.choose(preset, revision: 1) && store.current[.quoteCharacters] == 64)
+        precondition(!store.choose([.quoteCharacters: 3], revision: 1))
+        precondition(!store.choose([.refreshMinutes: 10], revision: 1))
+        let v2 = try sign(2, ["settings": ["quoteCharacters": 220, "deletedOpacity": 86]])
+        precondition(store.accept(v2) == .updated && store.accept(v1) == .rejected)
+        precondition(!store.choose([.quoteCharacters: 280], revision: 1))
+        precondition(store.current[.quoteCharacters] == 64 && store.current[.deletedOpacity] == 86)
+        let restored = AvaRuleStore(key: pin, build: 80232, defaults: preferences, clock: { now })
+        precondition(restored.current == store.current)
+        precondition(restored.choose([:], resetting: [.quoteCharacters], revision: 2))
+        precondition(restored.current[.quoteCharacters] == 220)
+        restored.enabled = false
+        precondition(restored.current == .builtIn && restored.accept(v2) == .rejected)
+        restored.enabled = true
+        precondition(restored.current.revision == 2)
+        now += 3700
+        precondition(restored.current == .builtIn && restored.accept(v2) == .rejected)
+        let old = try sign(1, ["expiresAt": now + 3600])
+        let offline = AvaRuleStore(key: pin, build: 80232, defaults: preferences, clock: { now })
+        precondition(offline.current == .builtIn && offline.accept(old) == .rejected)
+        let rollback = try sign(3, ["expiresAt": now + 3600, "groups": [], "settings": [:] as [String: Int]])
+        precondition(offline.accept(rollback) == .updated && offline.current[.quoteCharacters] == 200)
+        print("PASS • signed live rules, catalog, personal overrides, quote and tone, replay, expiry, corruption and rollback")
     }
 
     static func revisionTools() throws {

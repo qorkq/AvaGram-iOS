@@ -2760,13 +2760,13 @@ func avaResolveArchivedReplies(_ messages: [(Bool, EnqueueMessage)], account: Ac
             continue
         }
         let limit = Int(media == nil ? limits.maxMessageLength : limits.maxCaptionLength)
-        guard let quote = AvaReplyText(source.record, answer: text, limit: limit) else { return nil }
+        guard let quote = AvaReplyText(source.record, answer: text, limit: limit, rules: source.rules) else { return nil }
         var entities: [MessageTextEntity] = [
-            MessageTextEntity(range: 0 ..< quote.headerLength, type: .BlockQuote(isCollapsed: false))
+            MessageTextEntity(range: 0 ..< quote.headerLength, type: .BlockQuote(isCollapsed: source.rules[.quoteCollapsed] == 1))
         ]
         if quote.authorLength > 0 {
             let nameRange = 0 ..< quote.authorLength
-            if let author = source.message.author as? TelegramUser, author.id != account.peerId,
+            if source.rules[.quoteAuthorStyle] == 2, let author = source.message.author as? TelegramUser, author.id != account.peerId,
                author.id.toInt64() == source.record.authorId, apiInputUser(author) != nil {
                 entities.append(MessageTextEntity(range: nameRange, type: .TextMention(peerId: author.id)))
             } else {

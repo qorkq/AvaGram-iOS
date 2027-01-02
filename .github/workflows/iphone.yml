@@ -134,17 +134,17 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
           compression-level: 0
-      # This runs only after publishing the requested artifact. A cache outage
+      # Keep only complete public compiler actions, even after a later build failure. A cache outage
       # must not turn a verified template or recording into a failed build.
       - name: Select complete compiler actions within the free storage budget
         id: subset
-        if: success() && steps.object_cache.outputs.cache-hit != 'true' && steps.cache_dir.outputs.path != ''
+        if: "!cancelled() && steps.object_cache.outputs.cache-hit != 'true' && steps.cache_dir.outputs.path != ''"
         continue-on-error: true
         timeout-minutes: 3
         run: |
           python3 -B AvaGram/Tools/cache_subset.py "$RUNNER_TEMP/ava-bazel-work" "$RUNNER_TEMP/ava-object-snapshot"
       - name: Save reusable public objects
-        if: success() && steps.subset.outputs.ready == 'true'
+        if: "!cancelled() && steps.subset.outputs.ready == 'true'"
         continue-on-error: true
         timeout-minutes: 6
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

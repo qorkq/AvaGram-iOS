@@ -764,7 +764,7 @@ open class ChatMessageItemView: ListViewItemNode, ChatMessageItemNodeProtocol {
         let marker = item.message.avaDeleted
         let isDeleted = marker != nil
         marker?.restoreInlineEmojiIfNeeded(in: item.message)
-        if isDeleted || wasDeleted { self.alpha = isDeleted ? 0.82 : 1.0 }
+        if isDeleted || wasDeleted { self.alpha = isDeleted ? CGFloat(AvaLiveRules.current[.deletedOpacity]) / 100.0 : 1.0 }
         self.item = item
     }
     

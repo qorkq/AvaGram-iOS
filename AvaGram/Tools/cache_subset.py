@@ -61,6 +61,11 @@ def digest(value):
     return name, size
 
 
+LEAN_BASE = rb"bazel-out/[a-zA-Z0-9_.+-]+/bin/submodules/TelegramCore/SyncCore/"
+LEAN_STAMP = re.compile(LEAN_BASE + rb"(?:ModelProofsCheck|SyncCoreProofsCheck)\.stamp")
+LEAN_C = re.compile(LEAN_BASE + rb"[a-zA-Z0-9_./+-]+\.c")
+
+
 def eligible(buf):
     paths, outputs = [], {}
     for field, value in fields(buf):
@@ -68,7 +73,8 @@ def eligible(buf):
             obj = dict(fields(value))
             path = obj[1]
             if (not isinstance(path, bytes) or not path.startswith(b"bazel-out/") or
-                    not path.endswith(OBJECT + SIDECAR) or any(s in path for s in FORBIDDEN)
+                    (not path.endswith(OBJECT + SIDECAR) and not LEAN_C.fullmatch(path) and not LEAN_STAMP.fullmatch(path))
+                    or any(s in path for s in FORBIDDEN)
                     or obj.get(5) or b".." in path.split(b"/")):
                 return None
             paths.append(path)
@@ -81,7 +87,10 @@ def eligible(buf):
             return None
         elif field not in (4, 5, 7, 9):
             return None
-    if not any(path.endswith(OBJECT) for path in paths):
+    if any(LEAN_C.fullmatch(path) and (path[:-2] + b".olean" not in paths or
+                                       path[:-2] + b".ilean" not in paths) for path in paths):
+        return None
+    if not any(path.endswith(OBJECT) or LEAN_STAMP.fullmatch(path) for path in paths):
         return None
     # Prefer stable, expensive dependencies, followed by other compilation.
     priority = 0 if any(b"/third-party/" in path or b"/external/" in path or

@@ -48,7 +48,7 @@ PYHOST
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -warnings-as-errors \
    -target "${arch}-apple-ios15.0-simulator" -sdk "$sdk" -F "$slice" -module-name AvaGramVisual \
    -Xlinker -rpath -Xlinker '@executable_path/Frameworks' \
-   submodules/TelegramCore/Sources/AvaGram/Ava{DeviceSecrets,Policies,Vault,TextDiff,ArchiveTools}.swift \
+   submodules/TelegramCore/Sources/AvaGram/Ava{DeviceSecrets,LiveRules,Policies,Vault,TextDiff,ArchiveTools}.swift \
     submodules/GalleryUI/Sources/AvaMediaActions.swift \
     "$work"/ui/*.swift AvaGram/Tests/VisualApp.swift -o "$app/AvaGramVisual"
 codesign --force --sign - "$app/Frameworks/LiveKitWebRTC.framework"

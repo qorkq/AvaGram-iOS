@@ -129,7 +129,8 @@ public func stringForMessageTimestampStatus(
 ) -> String {
     if let marker = message.attributes.first(where: { $0 is AvaDeletedMessageAttribute }) as? AvaDeletedMessageAttribute {
         let status = marker.record?.viewOnce == true ? "В архиве" : "Удалено"
-        return status + " · " + stringForMessageTimestamp(timestamp: message.timestamp, dateTimeFormat: dateTimeFormat)
+        let separator = [" · ", "  ", "  |  "][AvaLiveRules.current[.deletedSeparator]]
+        return status + separator + stringForMessageTimestamp(timestamp: message.timestamp, dateTimeFormat: dateTimeFormat)
     }
     if let adAttribute = message.adAttribute {
         switch adAttribute.messageType {
