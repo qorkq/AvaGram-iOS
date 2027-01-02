@@ -357,6 +357,7 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         step(69.25) { navigation.popToRootViewController(animated: true) }
         var rulesMenu: AvaLiveMenu?
         var rulesStore: AvaRuleStore?
+        var nextMenuRevision: Data?
         step(70.55) {
             panel.tableView.scrollToRow(at: IndexPath(row: 0, section: 4), at: .bottom, animated: true)
         }
@@ -394,6 +395,15 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
                 let store = AvaRuleStore(key: key.publicKey.rawRepresentation, build: 1, defaults: .standard)
                 let data = try JSONEncoder().encode(["payload": payload, "signature": signature])
                 guard store.accept(data) == .updated else { note("verify catalog", failure: true); return }
+                var next = object
+                next["revision"] = 5
+                next["settings"] = ["quoteCharacters": 320, "deletedOpacity": 90]
+                var changed = groups
+                changed[1]["title"] = "Оформление и звонки"
+                next["groups"] = changed
+                let updated = try JSONSerialization.data(withJSONObject: next)
+                let proof = try key.signature(for: Data("AvaGram/rules/v1\n".utf8) + updated)
+                nextMenuRevision = try JSONEncoder().encode(["payload": updated, "signature": proof])
                 let menu = AvaLiveMenu(store: store) { _ in note("unexpected routing", failure: true) }
                 rulesStore = store
                 rulesMenu = menu
@@ -416,7 +426,8 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             NotificationCenter.default.post(name: AvaLiveUpdates.changed, object: nil)
         }
         step(79.4) {
-            guard let menu = rulesMenu, menu.tableView.cellForRow(at: IndexPath(row: 2, section: 0))?.accessoryType == .checkmark else {
+            guard let menu = rulesMenu, menu.navigationItem.rightBarButtonItem?.accessibilityLabel == "Сбросить мой выбор",
+                  menu.tableView.cellForRow(at: IndexPath(row: 2, section: 0))?.accessoryType == .checkmark else {
                 note("preset checkmark", failure: true); return
             }
             enter(menu, 0, 2, "preset changes")
@@ -430,9 +441,23 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         }
         step(81.8, afterDismissal: true) {
             guard rulesStore?.current[.quoteCharacters] == 80 else { note("cancel changed values", failure: true); return }
+            guard let update = nextMenuRevision, rulesStore?.accept(update) == .updated else {
+                note("accept a newer menu", failure: true); return
+            }
+            NotificationCenter.default.post(name: AvaLiveUpdates.changed, object: nil)
+        }
+        step(83.1) {
+            guard let menu = rulesMenu, let store = rulesStore, store.current.revision == 5,
+                  store.current[.quoteCharacters] == 80, store.current[.deletedOpacity] == 90,
+                  !store.choose([.quoteCharacters: 120], revision: 4),
+                  menu.tableView(menu.tableView, titleForHeaderInSection: 1) == "Оформление и звонки",
+                  menu.tableView.cellForRow(at: IndexPath(row: 2, section: 0))?.accessoryType == .checkmark else {
+                note("live menu replaced an override or accepted stale input", failure: true); return
+            }
+            note("verified live menu and preserved user choices")
             navigation.popToRootViewController(animated: true)
         }
-        step(83.2) {
+        step(84.5) {
             func finish(attempt: Int) {
                 if navigation.presentedViewController != nil && attempt < 16 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finish(attempt: attempt + 1) }

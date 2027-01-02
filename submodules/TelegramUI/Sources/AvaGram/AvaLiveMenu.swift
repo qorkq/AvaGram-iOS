@@ -59,7 +59,7 @@ final class AvaLiveMenu: UITableViewController {
         self.snapshot = store.current
         self.open = open
         super.init(style: .insetGrouped)
-        title = "Возможности AvaGram"
+        title = "Возможности"
     }
     required init?(coder: NSCoder) { return nil }
 
@@ -77,8 +77,13 @@ final class AvaLiveMenu: UITableViewController {
 
     @objc private func reload() {
         snapshot = store.current
-        navigationItem.rightBarButtonItem = store.localChoices.isEmpty || snapshot.revision == 0 ? nil :
-            UIBarButtonItem(title: "Сбросить", style: .plain, target: self, action: #selector(reset))
+        if store.localChoices.isEmpty || snapshot.revision == 0 {
+            navigationItem.rightBarButtonItem = nil
+        } else if navigationItem.rightBarButtonItem == nil {
+            let button = UIBarButtonItem(image: UIImage(systemName: "arrow.counterclockwise"), style: .plain, target: self, action: #selector(reset))
+            button.accessibilityLabel = "Сбросить мой выбор"
+            navigationItem.rightBarButtonItem = button
+        }
         tableView.backgroundView = nil
         if snapshot.groups.isEmpty {
             let label = UILabel()
