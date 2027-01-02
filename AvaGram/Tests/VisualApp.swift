@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UIKit
 
 private final class FixtureArchive: AvaArchiveAccess {
@@ -99,7 +100,7 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         }
         note("launch")
         step(1.4) {
-            guard panel.tableView.numberOfSections == 4 else { note("main panel", failure: true); return }
+            guard panel.tableView.numberOfSections == 5 else { note("main panel", failure: true); return }
             panel.tableView.scrollToRow(at: IndexPath(row: 2, section: 3), at: .bottom, animated: true)
         }
         step(2.6) {
@@ -107,7 +108,7 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             panel.tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: true)
         }
         step(3.8) {
-            if panel.tableView.numberOfSections == 4 { panel.tableView(panel.tableView, didSelectRowAt: IndexPath(row: 0, section: 1)) }
+            if panel.tableView.numberOfSections == 5 { panel.tableView(panel.tableView, didSelectRowAt: IndexPath(row: 0, section: 1)) }
         }
         step(5.2) {
             guard let list = navigation.topViewController as? AvaRecordList, list.tableView.numberOfRows(inSection: 0) == 3 else {
@@ -354,7 +355,84 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             alert.dismiss(animated: true)
         }
         step(69.25) { navigation.popToRootViewController(animated: true) }
+        var rulesMenu: AvaLiveMenu?
+        var rulesStore: AvaRuleStore?
         step(70.55) {
+            panel.tableView.scrollToRow(at: IndexPath(row: 0, section: 4), at: .bottom, animated: true)
+        }
+        step(71.65) { enter(panel, 4, 0, "updates") }
+        step(73.1) {
+            guard let alert = navigation.presentedViewController as? UIAlertController,
+                  alert.title == "Обновления AvaGram", alert.message?.contains("нет открытого ключа") == true else {
+                note("offline fallback", failure: true); return
+            }
+            alert.dismiss(animated: true)
+        }
+        step(74.3, afterDismissal: true) {
+            do {
+                let key = Curve25519.Signing.PrivateKey()
+                let now = Int(Date().timeIntervalSince1970)
+                let items: [[String: Any]] = [
+                    ["action": "control", "key": "quoteCharacters", "choices": [80, 120, 200, 320, 480], "title": "Длина цитаты", "detail": "Максимальное число символов исходного сообщения."],
+                    ["action": "control", "key": "quoteAuthorStyle", "choices": [0, 1, 2], "title": "Автор цитаты", "detail": ""],
+                    ["action": "preset", "title": "Короткие цитаты", "detail": "До 80 символов, без значков вложений.", "values": ["quoteCharacters": 80, "quoteMediaIcons": 0]],
+                    ["action": "guide", "title": "Ответ на удалённое сообщение", "detail": "Проведите влево по сообщению. Для просмотра истории удерживайте его."]
+                ]
+                let other: [[String: Any]] = [
+                    ["action": "control", "key": "deletedOpacity", "choices": [70, 82, 90, 100], "title": "Непрозрачность удалённых", "detail": ""],
+                    ["action": "control", "key": "ringbackTone", "choices": [0, 1, 2], "title": "Гудки при вызове", "detail": ""],
+                    ["action": "downloads", "title": "Правила загрузки", "detail": "Перейти к настройкам медиа"]
+                ]
+                let groups: [[String: Any]] = [
+                    ["title": "Ответы", "footer": "Выбранные значения сохраняются на этом iPhone.", "items": items],
+                    ["title": "Чаты и звонки", "footer": "", "items": other]
+                ]
+                let object: [String: Any] = ["schema": 1, "revision": 4, "minimumBuild": 1, "maximumBuild": 10,
+                    "issuedAt": now - 60, "expiresAt": now + 3600, "note": "Пример", "settings": ["quoteCharacters": 200], "groups": groups]
+                let payload = try JSONSerialization.data(withJSONObject: object)
+                let signature = try key.signature(for: Data("AvaGram/rules/v1\n".utf8) + payload)
+                let store = AvaRuleStore(key: key.publicKey.rawRepresentation, build: 1, defaults: .standard)
+                let data = try JSONEncoder().encode(["payload": payload, "signature": signature])
+                guard store.accept(data) == .updated else { note("verify catalog", failure: true); return }
+                let menu = AvaLiveMenu(store: store) { _ in note("unexpected routing", failure: true) }
+                rulesStore = store
+                rulesMenu = menu
+                navigation.pushViewController(menu, animated: true)
+            } catch { note("create fixture", failure: true) }
+        }
+        step(75.65) { enter(rulesMenu, 0, 0, "quote control") }
+        step(77.0) {
+            guard let sheet = navigation.presentedViewController as? UIAlertController,
+                  sheet.actions.count == 6, sheet.actions.contains(where: { $0.title == "200  ✓" }) else {
+                note("current quote length", failure: true); return
+            }
+            sheet.dismiss(animated: true)
+        }
+        step(78.0, afterDismissal: true) {
+            window.overrideUserInterfaceStyle = .dark
+            guard let store = rulesStore, store.localChoices.isEmpty, store.choose([.quoteCharacters: 80, .quoteMediaIcons: 0], revision: 4) else {
+                note("preset values", failure: true); return
+            }
+            NotificationCenter.default.post(name: AvaLiveUpdates.changed, object: nil)
+        }
+        step(79.4) {
+            guard let menu = rulesMenu, menu.tableView.cellForRow(at: IndexPath(row: 2, section: 0))?.accessoryType == .checkmark else {
+                note("preset checkmark", failure: true); return
+            }
+            enter(menu, 0, 2, "preset changes")
+        }
+        step(80.7) {
+            guard let alert = navigation.presentedViewController as? UIAlertController,
+                  alert.message?.contains("Длина цитаты · 80") == true, alert.message?.contains("Значки вложений · Нет") == true else {
+                note("preset preview", failure: true); return
+            }
+            alert.dismiss(animated: true)
+        }
+        step(81.8, afterDismissal: true) {
+            guard rulesStore?.current[.quoteCharacters] == 80 else { note("cancel changed values", failure: true); return }
+            navigation.popToRootViewController(animated: true)
+        }
+        step(83.2) {
             func finish(attempt: Int) {
                 if navigation.presentedViewController != nil && attempt < 16 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { finish(attempt: attempt + 1) }
