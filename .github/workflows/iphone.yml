@@ -70,18 +70,25 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ava-object-snapshot
-          key: avagram-objects-v1-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}
+          key: avagram-objects-v2-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}-${{ hashFiles('submodules/**/*.swift', 'submodules/**/BUILD', 'third-party/ZipArchive/**', 'Telegram/BUILD', 'AvaGram/Tools/build-ios.sh', 'AvaGram/Tools/cache_subset.py') }}
+          # Compatibility is decided by Bazel's action keys, not a branch or filename.
+          # Reuse unchanged dependencies across app changes and upstream upgrades.
+          restore-keys: |
+            avagram-objects-v2-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}-
+            avagram-objects-v2-x271-${{ inputs.target }}-
+            avagram-objects-v1-x271-${{ inputs.target }}-
       - name: Use a dedicated cache for the public placeholder configuration
         id: cache_dir
         if: inputs.machine == 'xcode-27' && inputs.target != 'sync'
         continue-on-error: true
         env:
-          CACHE_HIT: ${{ steps.object_cache.outputs.cache-hit }}
+          RESTORED_KEY: ${{ steps.object_cache.outputs.cache-matched-key }}
         run: |
           set -eu
           # Never cache the checkout, build configuration, output directory or recipient.
           python3 -B AvaGram/Tests/cache_subset_test.py
-          if [[ "$CACHE_HIT" == true ]]; then
+          if [[ -n "$RESTORED_KEY" && -d "$RUNNER_TEMP/ava-object-snapshot/ac" && -d "$RUNNER_TEMP/ava-object-snapshot/cas" ]]; then
+            echo "Bazel will check the restored objects against the current build."
             mv "$RUNNER_TEMP/ava-object-snapshot" "$RUNNER_TEMP/ava-bazel-work"
           else
             mkdir -m 700 "$RUNNER_TEMP/ava-bazel-work"
@@ -143,4 +150,4 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ava-object-snapshot
-          key: avagram-objects-v1-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}
+          key: avagram-objects-v2-x271-${{ inputs.target }}-${{ hashFiles('AvaGram/Tools/pin.txt') }}-${{ hashFiles('submodules/**/*.swift', 'submodules/**/BUILD', 'third-party/ZipArchive/**', 'Telegram/BUILD', 'AvaGram/Tools/build-ios.sh', 'AvaGram/Tools/cache_subset.py') }}

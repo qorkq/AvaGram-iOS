@@ -16,7 +16,7 @@ Run `bash AvaGram/Tools/device-test.sh` on macOS to check archive, media and cal
 
 ### Compiler cache
 
-The public ARM workflow can restore a bounded set of Bazel compilation results from the same upstream revision. The device and simulator use different keys. Each snapshot is capped at 3.6 GB before compression. Only complete object or module actions and their associated files are selected. App packages, credentials, generated configuration, compiler logs and the runner workspace are excluded. The build remains usable when GitHub has no cache. The first run populates the cache after uploading the artifact. Use the Bazel process summary in the next run to check actual disk cache hits.
+The public ARM workflow can restore a bounded set of Bazel compilation results from the same SDK and platform. Restores prefer the exact client revision, then the same Telegram snapshot, then a previous snapshot. Bazel only reuses outputs with matching action digests. The device and simulator use different keys. Each snapshot is capped at 3.6 GB before compression. Only complete object or module actions and their associated files are selected. App packages, credentials, generated configuration, compiler logs and the runner workspace are excluded. The build remains usable when GitHub has no cache. The first run populates the cache after uploading the artifact. Use the Bazel process summary in the next run to check actual disk cache hits.
 
 ### Prepare a device template on a Mac
 
@@ -46,3 +46,8 @@ python3 -B AvaGram/Tools/personalize.py --keys "$keys" --artifact "$keys/templat
 ```
 
 The local prompt accepts the API ID and hash with hidden input. The tool checks the original checksum and package contents, changes only the main Info.plist and writes a new file to Downloads. It refuses to overwrite an existing IPA. The resulting IPA contains your configuration and requires local signing for installation. No signing certificate is included.
+
+
+### Fast client checks
+
+The manual **Fast client checks** job parses the Swift overlay, runs the archive, call and cache tests, then runs the upstream dual video model XCTest suite with the overlay applied. It does not sign, package or publish a device application. Use **iOS client** for a new build.

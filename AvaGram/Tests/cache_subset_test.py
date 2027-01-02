@@ -57,6 +57,17 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(cache.stage(self.root, self.dest)[0], 1)
         self.assertEqual({f.name for f in self.dest.rglob("*") if f.is_file()}, {obj.name, dep.name, ac.name})
 
+    def test_complete_native_lean_rust_and_shader_outputs(self):
+        blob = self.put(b"compiled public output").read_bytes()
+        for name in [b"Dependency.rlib", b"Model.rmeta", b"Camera.air", b"Camera.metallib"]:
+            self.put(output(b"bazel-out/cfg/bin/external/" + name, blob), "ac")
+        proof = b"bazel-out/cfg/bin/SyncCore/Theorem"
+        self.put(output(proof + b".olean", blob) + output(proof + b".ilean", blob) +
+                 output(proof + b".olean.private", blob), "ac")
+        self.put(output(proof + b".olean", blob) + output(proof + b".log", blob), "ac")
+        self.put(output(proof + b".ir", blob), "ac")
+        self.assertEqual(cache.stage(self.root, self.dest)[0], 5)
+
     def test_implicit_empty_streams(self):
         blob = self.put(b"object")
         empty = field(1, hashlib.sha256(b"").hexdigest().encode())

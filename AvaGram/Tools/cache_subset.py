@@ -10,14 +10,16 @@ import os
 import re
 import stat
 
-# One immutable snapshot per SDK / Telegram revision and platform. Two of these
-# fit comfortably below the repository's default 10 GB cache allowance.
+# Keep a bounded set per SDK and platform. A newer Telegram revision can
+# start from a previous snapshot. Bazel still selects by exact action digest.
 LIMIT = 3_600_000_000
 HEX = re.compile(r"[0-9a-f]{64}")
-OBJECT = (b".o", b".a", b".pcm", b".swiftmodule", b".swiftinterface", b".bc")
+OBJECT = (b".o", b".a", b".pcm", b".swiftmodule", b".swiftinterface", b".bc",
+          b".rlib", b".rmeta", b".olean", b".air", b".metallib")
 SIDECAR = (b".d", b".dia", b".swiftdeps", b".swiftdoc", b".swiftsourceinfo",
            b".swiftconstvalues", b".abi.json", b".swiftmodule.json", b".h",
-           b".modulemap", b".indexstore", b".yaml", b".params", b".autolink")
+           b".modulemap", b".indexstore", b".yaml", b".params", b".autolink",
+           b".ilean", b".olean.private", b".olean.server", b".ir")
 FORBIDDEN = (b".app/", b".appex/", b".ipa", b".p12", b".plist", b".p8",
              b".mobileprovision", b"_CodeSignature", b"/configuration-repository/")
 
@@ -82,7 +84,9 @@ def eligible(buf):
     if not any(path.endswith(OBJECT) for path in paths):
         return None
     # Prefer stable, expensive dependencies, followed by other compilation.
-    priority = 0 if any(b"/third-party/" in path or b"/external/" in path for path in paths) else 1
+    priority = 0 if any(b"/third-party/" in path or b"/external/" in path or
+                        b"/SyncCore/" in path or path.endswith((b".olean", b".rlib"))
+                        for path in paths) else 1
     return priority, outputs
 
 
