@@ -122,7 +122,7 @@ public enum AvaSimulatorChat {
                                                  threadId: nil, timestamp: Int32(Date().timeIntervalSince1970) - 385,
                                                  flags: [], tags: [], globalTags: [], localTags: [], forwardInfo: nil,
                                                  authorId: me, text: "В субботу идём в планетарий?", attributes: [], media: [])
-                        let _ = tx.addMessages([first], location: .UpperHistoryBlock)
+                        let _ = tx.addMessages([first], location: .Random)
                         tx.updatePeerChatListInclusion(partner, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
                         for group in [PeerGroupId.root, PeerGroupId.group(1)] {
                             let _ = tx.getTopChatListIndices(groupId: group, count: 10)
@@ -263,8 +263,10 @@ public enum AvaSimulatorChat {
         }
         return account.postbox.transaction { tx -> Void in
             tx.storeMediaIfNotPresent(media: starFile)
-            let _ = tx.addMessages(messages, location: .UpperHistoryBlock)
-            tx.removeHole(peerId: partner, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
+            let _ = tx.addMessages(messages, location: .Random)
+            // This simulator owns every id of this offline peer. Only after both
+            // writes can the fixture assert that the entire history is present.
+            tx.closeHistoryRange(peerId: partner, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
             tx.resetIncomingReadStates([partner: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: 7, maxOutgoingReadId: 7,
                                                                                    maxKnownId: 7, count: 0, markedUnread: false)]])
             tx.updatePeerChatListInclusion(partner, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))

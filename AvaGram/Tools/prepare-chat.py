@@ -15,6 +15,16 @@ harness = core / "AvaSimulatorChat.swift"
 if harness.exists():
     sys.exit("Already prepared")
 shutil.copyfile("AvaGram/Tests/SimulatorChat.swift", harness)
+# The offline fixture is the sole writer for a newly-created synthetic peer.
+# Register exactly its one complete-history claim, in the simulator checkout
+# only. The upstream census still validates every file, including this fixture.
+census = Path("submodules/Postbox/ClaimCallers.txt")
+entry = "closeHistoryRange " + str(harness) + " 1"
+lines = census.read_text().splitlines()
+if entry in lines or harness.read_text().count("tx.closeHistoryRange(") != 1:
+    sys.exit("Review the isolated peer's single history close")
+lines.insert(next(i for i, line in enumerate(lines) if line.startswith("closeHistoryRange ")), entry)
+census.write_text("\n".join(lines) + "\n")
 def patch(filename, anchor, updated):
     file = (core.parent / filename) if filename.startswith("TelegramEngine/") else (ui / filename)
     text = file.read_text()
