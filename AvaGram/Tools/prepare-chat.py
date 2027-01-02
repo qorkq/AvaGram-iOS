@@ -22,6 +22,45 @@ def patch(filename, anchor, updated):
         sys.exit("Review the Telegram launch hook in " + filename)
     file.write_text(text.replace(anchor, updated))
 
+# Drive the shipping threshold, animation, haptic and completion code on the
+# displayed bubble. Only the recognizer's phase and translation are synthetic.
+bubble = Path("submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift")
+text = bubble.read_text()
+anchor = "    @objc private func swipeToReplyGesture(_ recognizer: ChatSwipeToReplyRecognizer) {"
+start = text.index(anchor)
+end = text.index("    private var absoluteRect:", start)
+gesture = text[start:end]
+assert gesture.count("recognizer.state") == 2 and gesture.count("recognizer.translation(in: self.view)") == 2
+gesture = gesture.replace("recognizer.state", "phase").replace("recognizer.translation(in: self.view)", "drag")
+gesture = gesture.replace(anchor, anchor + """
+        self.avaQAGesture(recognizer, phase: recognizer.state, drag: recognizer.translation(in: self.view))
+    }
+
+    public func avaQASwipe(completion: @escaping (Bool) -> Void) {
+        guard let recognizer = self.replyRecognizer, recognizer.shouldBegin?() == true,
+              case .reply? = self.currentSwipeAction else { completion(false); return }
+        self.avaQAGesture(recognizer, phase: .began, drag: .zero)
+        func advance(_ n: Int) {
+            let translation = CGPoint(x: -CGFloat(n) * 5, y: 0)
+            self.avaQAGesture(recognizer, phase: .changed, drag: translation)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) {
+                if n < 16 { advance(n + 1) }
+                else {
+                    self.avaQAGesture(recognizer, phase: .ended, drag: translation)
+                    completion(true)
+                }
+            }
+        }
+        advance(1)
+    }
+
+    private func avaQAGesture(_ recognizer: ChatSwipeToReplyRecognizer, phase: UIGestureRecognizer.State, drag: CGPoint) {""")
+bubble.write_text(text[:start] + gesture + text[end:])
+patch("AppDelegate.swift", "import SettingsUI", """import SettingsUI
+import ChatMessageBubbleItemNode
+import ChatInterfaceState
+import ChatPresentationInterfaceState""")
+
 patch("AppDelegate.swift",
       "let sharedContextSignal = currentPresentationDataAndSettings(accountManager: accountManager, systemUserInterfaceStyle: systemUserInterfaceStyle)",
       """let sharedContextSignal = AvaSimulatorChat.bootstrap(manager: accountManager, root: rootPath, encryption: encryptionParameters)
@@ -397,26 +436,64 @@ extension AppDelegate {
         }
     }
     private func avaCheckExtras(_ chat: ChatControllerImpl) {
-        var target: EngineRawMessage?
-        chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
-            guard let message = item.item?.message, let number = message.avaDeleted?.record?.key.number else { return }
-            if number == 2 || (number == 5 && target == nil) { target = message }
-        }
-        guard let target, let marker = target.avaDeleted else {
-            AvaSimulatorChat.mark("timeout-quote-target")
-            return
-        }
-        chat.avaDeletedMenu(marker, message: target, at: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            var top = chat.viewIfLoaded?.window?.rootViewController
-            while let next = top?.presentedViewController { top = next }
-            if let alert = top as? UIAlertController, alert.actions.contains(where: { $0.title == "Ответить с цитатой" }) {
-                AvaSimulatorChat.mark("quote-verified")
+        let content = ChatInputContent(blocks: [.paragraph(ChatInputParagraph(runs: [ChatInputRun(text: "Увидимся 👋")]))])
+        chat.updateTextInputState(ChatTextInputState(content: content, selectionRange: content.length ..< content.length))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            var bubble: ChatMessageBubbleItemNode?
+            chat.chatDisplayNode.historyNode.forEachVisibleMessageItemNode { item in
+                guard let node = item as? ChatMessageBubbleItemNode, let number = item.item?.message.avaDeleted?.record?.key.number else { return }
+                if number == 2 || (number == 5 && bubble == nil) { bubble = node }
             }
-            AvaSimulatorChat.mark("quote")
-            AvaSimulatorChat.waitForCapture("quote") {
-                (top as? UIAlertController)?.dismiss(animated: true)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { self.avaOpenExtras(chat, index: 0) }
+            guard let bubble, let target = bubble.item?.message else {
+                AvaSimulatorChat.mark("timeout-quote-target")
+                return
+            }
+            bubble.avaQASwipe { allowed in
+                guard allowed else { AvaSimulatorChat.mark("timeout-quote-swipe"); return }
+                AvaSimulatorChat.mark("quote-swipe")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                    let state = chat.presentationInterfaceState.interfaceState
+                    if let selection = state.replyMessageSubject, selection.avaSource?.message.id == target.id,
+                       chat.presentationInterfaceState.replyMessage?.avaDeleted != nil,
+                       state.composeInputState.content == content, state.synchronizeableInputState?.replySubject == nil {
+                        AvaSimulatorChat.verifyReply(selection.subjectModel, account: chat.context.account)
+                        AvaSimulatorChat.mark("quote-verified")
+                    }
+                    AvaSimulatorChat.mark("quote")
+                    AvaSimulatorChat.waitForCapture("quote") {
+                        chat.interfaceInteraction?.setupReplyMessage(nil, nil, { _, complete in complete() })
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            let after = chat.presentationInterfaceState.interfaceState
+                            if after.replyMessageSubject == nil && after.composeInputState.content == content {
+                                AvaSimulatorChat.mark("quote-cancelled")
+                            }
+                            chat.view.endEditing(true)
+                            self.avaCheckHeldMessage(chat, target: target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func avaCheckHeldMessage(_ chat: ChatControllerImpl, target: EngineRawMessage) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            chat.openMessageContextMenu(message: EngineMessage(target), selectAll: false, node: ASDisplayNode(),
+                                        frame: .zero, anyRecognizer: nil, location: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                var presented = chat.viewIfLoaded?.window?.rootViewController
+                while let next = presented?.presentedViewController { presented = next }
+                if let nav = presented as? UINavigationController, nav.topViewController is AvaRecordDetail {
+                    AvaSimulatorChat.mark("history-verified")
+                }
+                AvaSimulatorChat.mark("history-archived")
+                AvaSimulatorChat.waitForCapture("history-archived") {
+                    if let nav = presented as? UINavigationController, nav.topViewController is AvaRecordDetail {
+                        nav.dismiss(animated: true)
+                    }
+                    chat.updateTextInputState(ChatTextInputState())
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { self.avaOpenExtras(chat, index: 0) }
+                }
             }
         }
     }

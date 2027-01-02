@@ -98,7 +98,7 @@ if wait_for_qa_phase before && capture_qa_phase before && wait_for_qa_phase afte
   fi
   if wait_for_qa_phase unlinked; then capture_qa_phase unlinked; fi
   if wait_for_qa_phase unpaired; then capture_qa_phase unpaired; fi
-  for phase in quote extras-root extras-messages extras-mediaStories; do
+  for phase in quote history-archived extras-root extras-messages extras-mediaStories; do
     if ! wait_for_qa_phase "$phase"; then break; fi
     xcrun simctl ui "$device" appearance dark
     sleep 2
@@ -135,7 +135,7 @@ record=
 find "$data/Documents" -maxdepth 1 -name 'qa-*' -exec basename {} \; | sort > "$output/phases.log"
 cat "$output/phases.log"
 failed=0
-for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified quick-action quick-verified invalid-incoming-rejected incoming-verified decline-verified quick-removed paired unpaired quote-verified extras-root extras-messages extras-mediaStories round-before round-deleted round-after; do
+for phase in receipt-committed pair-isolation telegram-calls-disabled private-voice-route private-video-route ringback-verified quick-action quick-verified invalid-incoming-rejected incoming-verified decline-verified quick-removed paired unpaired quote-swipe quote-verified quote-payload quote-cancelled history-verified extras-root extras-messages extras-mediaStories round-before round-deleted round-after; do
   if ! test -f "$data/Documents/qa-$phase"; then echo "Missing $phase"; failed=1; fi
 done
 if grep -Eq '^qa-(projected-3-0|capture-timeout-.*|timeout-.*)$' "$output/phases.log"; then failed=1; fi
@@ -162,7 +162,7 @@ PY
   exit 1
 fi
 test -s "$output/preview.mp4"
-for shot in before after quote extras-root extras-messages extras-mediaStories round-before round-after round-after-dark; do
+for shot in before after quote history-archived extras-root extras-messages extras-mediaStories round-before round-after round-after-dark; do
   test -s "$output/$shot.png"
 done
-echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice, document, AvaCall pairing and outgoing ringback, quote menu, extras settings and archived video timeline"
+echo "PASS • Telegram chat, inline custom emoji, opacity, group, topic and channel revisions, photo, voice, document, AvaCall pairing and outgoing ringback, swipe reply, local payload, history and extras settings and archived video timeline"

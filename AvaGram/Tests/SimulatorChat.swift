@@ -40,6 +40,38 @@ public enum AvaSimulatorChat {
         }
     }
 
+    /// Exercise the production transform without submitting a message to Telegram.
+    public static func verifyReply(_ subject: EngineMessageReplySubject, account: Account) {
+        let _ = account.postbox.transaction { transaction -> Void in
+            let answer = "Увидимся 👋"
+            let rich = TextEntitiesMessageAttribute(entities: [MessageTextEntity(range: 0 ..< 8, type: .Bold)])
+            let outgoing = EnqueueMessage.message(text: answer, attributes: [rich], inlineStickers: [:],
+                mediaReference: nil, threadId: nil, replyToMessageId: subject, replyToStoryId: nil,
+                localGroupingKey: nil, correlationId: 42, bubbleUpEmojiOrStickersets: [])
+            guard let source = subject.avaSource,
+                  let expected = AvaReplyText(source.record, answer: answer, limit: 4096, rules: source.rules),
+                  let result = avaResolveArchivedReplies([(true, outgoing), (true, outgoing)],
+                    account: account, peerId: partner, transaction: transaction), result.count == 2,
+                  case let .message(text, attributes, _, media, _, reply, _, _, correlation, _) = result[0].1,
+                  text == expected.text, media == nil, reply == nil, correlation == 42,
+                  !attributes.contains(where: { $0 is ReplyMessageAttribute }),
+                  let formatted = attributes.compactMap({ $0 as? TextEntitiesMessageAttribute }).first,
+                  formatted.entities.contains(where: {
+                      if case .BlockQuote = $0.type { return $0.range == 0 ..< expected.headerLength }
+                      return false
+                  }),
+                  formatted.entities.contains(where: {
+                      if case .Bold = $0.type { return $0.range == expected.answerOffset ..< (expected.answerOffset + 8) }
+                      return false
+                  }),
+                  case let .message(second, _, _, _, _, nextReply, _, _, _, _) = result[1].1,
+                  second == answer, nextReply == nil,
+                  avaResolveArchivedReplies([(true, outgoing)], account: account, peerId: photoPeer, transaction: transaction) == nil
+            else { mark("timeout-quote-payload"); return }
+            mark("quote-payload")
+        }.start()
+    }
+
     private static func user(_ id: PeerId, _ first: String, _ last: String) -> TelegramUser {
         return TelegramUser(id: id, accessHash: nil, firstName: first, lastName: last, username: nil, phone: nil, photo: [],
                             botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil,
@@ -325,6 +357,7 @@ public enum AvaSimulatorChat {
         let id = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: 45)
         let stamp = Int32(Date().timeIntervalSince1970)
         var options = archive.options
+        options.lock = false // A throwaway simulator has no passcode or Face ID.
         options.allowViewOnce = true
         options.privacy.manualBurn = true
         archive.setOptions(options)
